@@ -1,0 +1,2268 @@
+// ==================== Pokémon RNG Game Engine ====================
+
+// --- Global Click SFX Listener ---
+document.addEventListener('click', (e) => {
+    // If a custom action sound was already played (menu_open, buy, etc.), skip
+    if (e._sfxPlayed) return;
+    if (typeof playSfx === 'function') {
+        playSfx('select');
+    }
+});
+
+// --- Game State ---
+let totalRolls = 0;
+let pokeCoins = 990000; // Pokécoins (화폐)
+let aShards = pokeCoins; // 하위 호환성 유지용 별칭
+let isRolling = false;
+let isAutoRollActive = false;
+let hasShinyCharm = false; // 빛나는 부적 보유 여부
+let forceNextShiny = false; // 치트: 다음 롤 확정 이로치 여부
+let cheatKeyBuffer = []; // 's', 'h', 'i' 연속 입력 감지용 버퍼
+
+// Storage & Collections
+let inventory = []; // 잡은 포켓몬 인스턴스 배열 [{ uid, id, name, ball, type, tier, isShiny, gender, income, isWorking }]
+let pokedexDiscovered = new Set(); // 도감에 등록된 포켓몬 ID (Set)
+let workspaceSlots = Array(5).fill(null); // 작업실 5칸 슬롯
+let activeWorkspaceSlotIndex = null;
+let activeInventoryUid = null;
+
+// DOM Elements
+const rollBtn = document.getElementById('roll-button');
+const autoRollToggle = document.getElementById('auto-roll-toggle');
+const totalRollsDisplay = document.getElementById('total-rolls-value');
+const pokeCoinsDisplay = document.getElementById('poke-coins-value') || document.getElementById('a-shards-value');
+const aShardsDisplay = pokeCoinsDisplay; // 별칭 지원
+
+// Main Stage Elements
+const ballStage = document.getElementById('ball-stage');
+const ballImg = document.getElementById('ball-img');
+const pokemonReveal = document.getElementById('pokemon-reveal');
+const pokemonCanvas = document.getElementById('pokemon-canvas');
+const pokemonSprite = document.getElementById('pokemon-sprite');
+const shinyBadge = document.getElementById('shiny-badge');
+const shinyFlashOverlay = document.getElementById('shiny-flash-overlay');
+const shinyParticlesContainer = document.getElementById('shiny-particles-container');
+const shinyCheatIndicator = document.getElementById('shiny-cheat-indicator');
+
+// Tier Special Cinematic DOM Elements
+const tierCinematicOverlay = document.getElementById('tier-cinematic-overlay');
+const tierParticlesContainer = document.getElementById('tier-particles-container');
+const tierAnnouncementBanner = document.getElementById('tier-announcement-banner');
+const tierAnnounceTag = document.getElementById('tier-announce-tag');
+const tierAnnounceTitle = document.getElementById('tier-announce-title');
+
+let animInterval = null; // Canvas frame animation interval
+let animGeneration = 0;  // Race condition guard: increments on each new animation request
+
+const resultBall = document.getElementById('result-ball');
+const resultType = document.getElementById('result-type');
+const resultTier = document.getElementById('result-tier');
+const resultPokemon = document.getElementById('result-pokemon');
+const resultGender = document.getElementById('result-gender');
+
+// Overlay Panels
+const inventoryBtn = document.getElementById('inventory-btn');
+const collectionBtn = document.getElementById('collection-btn');
+const workspaceBtn = document.getElementById('workspace-btn');
+const settingsBtn = document.getElementById('settings-btn');
+
+const inventoryPanel = document.getElementById('inventory-panel');
+const collectionPanel = document.getElementById('collection-panel');
+const workspacePanel = document.getElementById('workspace-panel');
+const settingsPanel = document.getElementById('settings-panel');
+const workspaceSelectModal = document.getElementById('workspace-select-modal');
+const inventoryDetailModal = document.getElementById('inventory-detail-modal');
+
+const inventoryGrid = document.getElementById('inventory-grid');
+const pokedexGrid = document.getElementById('pokedex-grid');
+const wsSelectGrid = document.getElementById('ws-select-grid');
+
+const pokedexTypeFilter = document.getElementById('pokedex-type-filter');
+const pokedexTierFilter = document.getElementById('pokedex-tier-filter');
+const pokedexGenFilter = document.getElementById('pokedex-gen-filter');
+const pokedexDiscoveredEl = document.getElementById('pokedex-discovered');
+const pokedexTotalEl = document.getElementById('pokedex-total');
+
+const workspaceIncomeVal = document.getElementById('workspace-income-val');
+const workspaceWorkersVal = document.getElementById('workspace-workers-val');
+
+// Detail Modal Elements
+const invDetailCanvas = document.getElementById('inv-detail-canvas');
+const invDetailSprite = document.getElementById('inv-detail-sprite');
+const invDetailName = document.getElementById('inv-detail-name');
+const invDetailType = document.getElementById('inv-detail-type');
+const invDetailTier = document.getElementById('inv-detail-tier');
+const invDetailGender = document.getElementById('inv-detail-gender');
+const invReleaseBtn = document.getElementById('inv-release-btn');
+const invCancelBtn = document.getElementById('inv-cancel-btn');
+
+let detailAnimInterval = null; // Detail modal canvas animation interval
+
+// Arena System DOM Elements
+const areaDisplayBtn = document.getElementById('area-display-btn');
+const currentAreaNameEl = document.getElementById('current-area-name');
+const areaTimerValEl = document.getElementById('area-timer-value');
+const arenaBgLayer = document.getElementById('arena-bg-layer');
+const arenaPlatformCanvas = document.getElementById('arena-platform-canvas');
+const arenaPlatformBase = document.getElementById('arena-platform-base');
+const arenaPlatformDecor1 = document.getElementById('arena-platform-decor-1');
+const arenaPlatformDecor2 = document.getElementById('arena-platform-decor-2');
+const arenaPlatformDecorCanvas = document.getElementById('arena-platform-decor-canvas');
+const arenaPlatformDecor3 = document.getElementById('arena-platform-decor-3');
+
+// --- Helper Functions ---
+
+function getBaseFileName(pokemonId) {
+    if (typeof POKEMON_FILE_MAP !== 'undefined' && POKEMON_FILE_MAP[pokemonId]) {
+        return POKEMON_FILE_MAP[pokemonId];
+    }
+    return String(pokemonId);
+}
+
+// 1. Get Sprite URL (Guaranteed file existence matching)
+function getPokemonSpriteUrl(pokemon, isShiny, gender) {
+    const fname = getBaseFileName(pokemon.id);
+
+    if (isShiny) {
+        if (typeof EXISTING_SHINY !== 'undefined' && (EXISTING_SHINY.has(fname) || EXISTING_SHINY.has(String(pokemon.id)))) {
+            const actualFname = EXISTING_SHINY.has(fname) ? fname : String(pokemon.id);
+            return `asset/pokemon/shiny/${actualFname}.png`;
+        }
+    }
+    if (gender === "female") {
+        if (typeof EXISTING_FEMALE !== 'undefined' && (EXISTING_FEMALE.has(fname) || EXISTING_FEMALE.has(String(pokemon.id)))) {
+            const actualFname = EXISTING_FEMALE.has(fname) ? fname : String(pokemon.id);
+            return `asset/pokemon/female/${actualFname}.png`;
+        }
+    }
+    return `asset/pokemon/${fname}.png`;
+}
+
+// A Mega form's name belongs to the owned instance, never the Pokédex record.
+function getInventoryPokemonName(item) {
+    return item.megaName || item.pokemon.name;
+}
+
+// 2. Get Icon URL (Guaranteed file existence matching)
+function getPokemonIconUrl(pokemon, isShiny, isMega = false, megaSprite = null) {
+    if (isMega && megaSprite && typeof getMegaIconUrl === 'function') {
+        const megaIcon = getMegaIconUrl(megaSprite, isShiny);
+        if (megaIcon) return megaIcon;
+    }
+    const gen = pokemon.gen || 1;
+    const fname = getBaseFileName(pokemon.id);
+    
+    // For form names (e.g., 487-altered), check if shiny icon exists
+    if (isShiny) {
+        return `asset/pokemon/icons/${gen}/${fname}s.png`;
+    }
+    return `asset/pokemon/icons/${gen}/${fname}.png`;
+}
+
+// 3. Play Animated Pokemon on Canvas (Instant from POKEMON_ATLAS / MEGA_ANIM_ATLAS, zero CORS issues)
+function playPokemonAnimation(pokemon, isShiny, gender, isMega = false, megaSprite = null) {
+    if (animInterval) {
+        clearInterval(animInterval);
+        animInterval = null;
+    }
+
+    // Bump generation counter so any pending img.onload from previous calls becomes stale
+    const myGeneration = ++animGeneration;
+
+    // Always use canvas, keep raw sprite sheet img hidden to avoid sheet mosaic glitches
+    pokemonSprite.style.display = 'none';
+    pokemonCanvas.style.display = 'block';
+
+    // Immediately clear the canvas so the previous pokemon's last frame doesn't linger
+    // while the new sprite image is loading
+    pokemonCanvas.classList.remove('revealed');
+    const ctx = pokemonCanvas.getContext('2d');
+    ctx.clearRect(0, 0, pokemonCanvas.width, pokemonCanvas.height);
+    ctx.imageSmoothingEnabled = false;
+
+    // Guard helper: returns true if this callback is now stale (a newer request has started)
+    function isStale() { return myGeneration !== animGeneration; }
+
+    // Mega evolution animation handling
+    if (isMega && megaSprite) {
+        const spriteUrl = (typeof getMegaSpriteUrl === 'function') 
+            ? getMegaSpriteUrl(megaSprite, isShiny)
+            : (isShiny ? `asset/pokemon/shiny/${megaSprite}.png` : `asset/pokemon/${megaSprite}.png`);
+
+        if (typeof MEGA_ANIM_ATLAS !== 'undefined' && MEGA_ANIM_ATLAS[megaSprite]) {
+            const atlasData = MEGA_ANIM_ATLAS[megaSprite];
+            const sw = atlasData.s[0];
+            const sh = atlasData.s[1];
+            const frames = atlasData.f;
+            pokemonCanvas.width = sw;
+            pokemonCanvas.height = sh;
+
+            const img = new Image();
+            img.onload = () => {
+                if (isStale()) return; // discard if superseded
+                let frameIdx = 0;
+                function renderMegaFrame() {
+                    const f = frames[frameIdx];
+                    ctx.clearRect(0, 0, sw, sh);
+                    ctx.drawImage(img, f[0], f[1], f[2], f[3], f[4], f[5], f[2], f[3]);
+                    frameIdx = (frameIdx + 1) % frames.length;
+                }
+                renderMegaFrame();
+                animInterval = setInterval(renderMegaFrame, 80);
+                pokemonCanvas.classList.add('revealed');
+            };
+            img.onerror = () => {
+                if (isStale()) return;
+                img.src = (typeof getMegaSpriteUrl === 'function') ? getMegaSpriteUrl(megaSprite, false) : `asset/pokemon/${megaSprite}.png`;
+            };
+            img.src = spriteUrl;
+            return;
+        } else {
+            // Single-frame mega sprite
+            const img = new Image();
+            img.onload = () => {
+                if (isStale()) return;
+                pokemonCanvas.width = img.width || 64;
+                pokemonCanvas.height = img.height || 64;
+                ctx.clearRect(0, 0, pokemonCanvas.width, pokemonCanvas.height);
+                ctx.drawImage(img, 0, 0);
+                pokemonCanvas.classList.add('revealed');
+            };
+            img.onerror = () => {
+                if (isStale()) return;
+                img.src = (typeof getMegaSpriteUrl === 'function') ? getMegaSpriteUrl(megaSprite, false) : `asset/pokemon/${megaSprite}.png`;
+            };
+            img.src = spriteUrl;
+            return;
+        }
+    }
+
+    const fname = getBaseFileName(pokemon.id);
+    let key = fname;
+    let spriteUrl = `asset/pokemon/${fname}.png`;
+
+    if (isShiny) {
+        if (typeof POKEMON_ATLAS !== 'undefined' && (POKEMON_ATLAS[`s_${fname}`] || POKEMON_ATLAS[`s_${pokemon.id}`])) {
+            key = POKEMON_ATLAS[`s_${fname}`] ? `s_${fname}` : `s_${pokemon.id}`;
+            const sName = (typeof EXISTING_SHINY !== 'undefined' && EXISTING_SHINY.has(fname)) ? fname : String(pokemon.id);
+            spriteUrl = `asset/pokemon/shiny/${sName}.png`;
+        } else {
+            spriteUrl = `asset/pokemon/shiny/${fname}.png`;
+        }
+    } else if (gender === "female") {
+        if (typeof POKEMON_ATLAS !== 'undefined' && (POKEMON_ATLAS[`f_${fname}`] || POKEMON_ATLAS[`f_${pokemon.id}`])) {
+            key = POKEMON_ATLAS[`f_${fname}`] ? `f_${fname}` : `f_${pokemon.id}`;
+            const fName = (typeof EXISTING_FEMALE !== 'undefined' && EXISTING_FEMALE.has(fname)) ? fname : String(pokemon.id);
+            spriteUrl = `asset/pokemon/female/${fName}.png`;
+        }
+    }
+
+    const atlasData = (typeof POKEMON_ATLAS !== 'undefined') ? 
+        (POKEMON_ATLAS[key] || POKEMON_ATLAS[fname] || POKEMON_ATLAS[String(pokemon.id)]) : null;
+
+    // Load sprite sheet image
+    const img = new Image();
+    img.onload = () => {
+        if (isStale()) return; // discard if superseded by a newer roll
+        if (atlasData && atlasData.f && atlasData.f.length > 0) {
+            const sw = atlasData.s[0];
+            const sh = atlasData.s[1];
+            const frames = atlasData.f;
+
+            pokemonCanvas.width = sw;
+            pokemonCanvas.height = sh;
+
+            let frameIdx = 0;
+            function renderFrame() {
+                const f = frames[frameIdx]; // [fx, fy, fw, fh, sx, sy]
+                ctx.clearRect(0, 0, sw, sh);
+
+                const fx = f[0];
+                const fy = f[1];
+                const fw = f[2];
+                const fh = f[3];
+                const sx = f[4];
+                const sy = f[5];
+
+                ctx.drawImage(img, fx, fy, fw, fh, sx, sy, fw, fh);
+                frameIdx = (frameIdx + 1) % frames.length;
+            }
+
+            renderFrame();
+            animInterval = setInterval(renderFrame, 80); // ~12.5 FPS smooth animation
+        } else {
+            // Absolute fallback: draw single clipped frame if atlas missing
+            pokemonCanvas.width = 64;
+            pokemonCanvas.height = 64;
+            ctx.clearRect(0, 0, 64, 64);
+            ctx.drawImage(img, 0, 0, 64, 64, 0, 0, 64, 64);
+        }
+        pokemonCanvas.classList.add('revealed');
+    };
+
+    img.onerror = () => {
+        if (isStale()) return;
+        // Fallback to default base png if variant image is missing
+        if (spriteUrl !== `asset/pokemon/${fname}.png`) {
+            img.src = `asset/pokemon/${fname}.png`;
+        }
+    };
+
+    img.src = spriteUrl;
+}
+
+// --- 5-Stage RNG Logic ---
+
+function executeRoll() {
+    // 1단계: 몬스터볼 추첨
+    // 몬스터볼 50%, 슈퍼볼 25%, 하이퍼볼 15%, 마스터볼 7.5%, 럭셔리볼 2.5%
+    const ballRand = Math.random();
+    let selectedBall = BALL_LIST[0]; // fallback
+    let cumBallRate = 0;
+    for (const b of BALL_LIST) {
+        cumBallRate += b.rate;
+        if (ballRand < cumBallRate) {
+            selectedBall = b;
+            break;
+        }
+    }
+
+    // 2단계: 타입 추첨 (18개 타입 모두 동일 확률 1/18)
+    const selectedType = TYPE_LIST[Math.floor(Math.random() * TYPE_LIST.length)];
+
+    // 3단계: 등급 추첨
+    // 일반 96.47%, 환상 1.365%, 준전설 1.365%, 초전설 0.39%
+    const tierRand = Math.random();
+    let selectedTier = "일반";
+    if (tierRand < 0.0039) {
+        selectedTier = "초전설";
+    } else if (tierRand < 0.0039 + 0.01365) {
+        selectedTier = "준전설";
+    } else if (tierRand < 0.0039 + 0.01365 + 0.01365) {
+        selectedTier = "환상";
+    } else {
+        selectedTier = "일반";
+    }
+
+    // 앞서 정한 타입과 등급에 해당하는 포켓몬 풀에서 무작위 1마리 선택
+    const candidateList = getPokemonByTypeAndTier(selectedType, selectedTier);
+    const selectedPokemon = candidateList[Math.floor(Math.random() * candidateList.length)];
+
+    // 4단계: 이로치(Shiny) 추첨
+    // 1/4096 (빛나는 부적 보유시 1/1365) 또는 s,h,i 치트 활성화시 100% 확정
+    let isShiny = false;
+    if (forceNextShiny) {
+        isShiny = true;
+        forceNextShiny = false;
+        if (shinyCheatIndicator) {
+            shinyCheatIndicator.classList.remove('active');
+        }
+        console.log("✨ Guaranteed Shiny triggered!");
+    } else {
+        const shinyThreshold = hasShinyCharm ? (1 / 1365) : (1 / 4096);
+        isShiny = Math.random() < shinyThreshold;
+    }
+
+    // 5단계: 성별 추첨
+    // 수컷 50%, 암컷 50% (성별 고정 포켓몬은 생략/고정)
+    let selectedGender = "무성";
+    if (selectedPokemon.gender === "female") {
+        selectedGender = "암컷 ♀";
+    } else if (selectedPokemon.gender === "male") {
+        selectedGender = "수컷 ♂";
+    } else if (selectedPokemon.gender === "genderless") {
+        selectedGender = "무성";
+    } else {
+        // 양성 (50:50)
+        selectedGender = Math.random() < 0.5 ? "수컷 ♂" : "암컷 ♀";
+    }
+
+    return {
+        uid: Date.now() + "_" + Math.random().toString(36).substr(2, 9),
+        ball: selectedBall,
+        type: selectedType,
+        tier: selectedTier,
+        pokemon: { ...selectedPokemon }, // Clone object so POKEMON_DB reference is never mutated
+        isShiny: isShiny,
+        gender: selectedGender,
+        income: selectedPokemon.income || 1,
+        isWorking: false
+    };
+}
+
+// --- Tier Special Cinematic Effect (준전설, 환상, 초전설) ---
+function triggerTierCinematicEffects(tier) {
+    if (!tierCinematicOverlay || !tierParticlesContainer) return;
+
+    // Reset overlay classes
+    tierCinematicOverlay.className = "tier-cinematic-overlay";
+    void tierCinematicOverlay.offsetWidth; // trigger reflow
+    tierCinematicOverlay.classList.add(`active-${tier}`);
+
+    // Glow on canvas
+    if (pokemonCanvas) {
+        pokemonCanvas.classList.remove('glow-준전설', 'glow-환상', 'glow-초전설');
+        pokemonCanvas.classList.add(`glow-${tier}`);
+    }
+
+    // Announcement Banner
+    if (tierAnnouncementBanner) {
+        tierAnnouncementBanner.className = `tier-announcement-banner tier-${tier} show`;
+        if (tierAnnounceTag) tierAnnounceTag.textContent = tier;
+        if (tierAnnounceTitle) {
+            const titles = {
+                "준전설": "SUB-LEGENDARY DISCOVERY",
+                "환상": "MYTHICAL ENCOUNTER",
+                "초전설": "ANCIENT LEGENDARY DESCENDS"
+            };
+            tierAnnounceTitle.textContent = titles[tier] || `${tier} 포켓몬 출현!`;
+        }
+
+        setTimeout(() => {
+            if (tierAnnouncementBanner) tierAnnouncementBanner.classList.remove('show');
+        }, 3200);
+    }
+
+    // Sparkle Particles
+    tierParticlesContainer.innerHTML = '';
+    const count = tier === "초전설" ? 32 : (tier === "환상" ? 24 : 16);
+    const colors = {
+        "준전설": ["#ffaa33", "#ffd700", "#ff8800"],
+        "환상": ["#ff66cc", "#bb44ff", "#00f2ff"],
+        "초전설": ["#ff3333", "#ffd700", "#ff0066"]
+    }[tier] || ["#fff"];
+
+    for (let i = 0; i < count; i++) {
+        const angle = (i / count) * Math.PI * 2 + (Math.random() * 0.4 - 0.2);
+        const distMid = 55 + Math.random() * 35;
+        const distEnd = 120 + Math.random() * 60;
+
+        const star = document.createElement('div');
+        star.className = 'shiny-sparkle';
+        star.style.left = '50%';
+        star.style.top = '50%';
+        star.style.setProperty('--tx-start', '0px');
+        star.style.setProperty('--ty-start', '0px');
+        star.style.setProperty('--tx-mid', `${Math.cos(angle) * distMid}px`);
+        star.style.setProperty('--ty-mid', `${Math.sin(angle) * distMid}px`);
+        star.style.setProperty('--tx-end', `${Math.cos(angle) * distEnd}px`);
+        star.style.setProperty('--ty-end', `${Math.sin(angle) * distEnd}px`);
+        star.style.animationDelay = `${(i * 30)}ms`;
+
+        // Color override
+        const chosenColor = colors[i % colors.length];
+        star.style.filter = `drop-shadow(0 0 8px ${chosenColor})`;
+
+        tierParticlesContainer.appendChild(star);
+    }
+}
+
+// --- Shiny Particles Effect (Pokemon Style Sparkles) ---
+function triggerShinyEffects() {
+    if (!shinyParticlesContainer || !shinyFlashOverlay) return;
+
+    // 1. Flash effect
+    shinyFlashOverlay.classList.remove('active');
+    void shinyFlashOverlay.offsetWidth; // trigger reflow
+    shinyFlashOverlay.classList.add('active');
+
+    // 2. Shiny Glow on Canvas
+    if (pokemonCanvas) {
+        pokemonCanvas.classList.add('shiny-glow');
+    }
+
+    // 3. Generate 16 spinning sparkle stars
+    shinyParticlesContainer.innerHTML = '';
+    const starCount = 18;
+
+    for (let i = 0; i < starCount; i++) {
+        const angle = (i / starCount) * Math.PI * 2 + (Math.random() * 0.3 - 0.15);
+        const distMid = 45 + Math.random() * 25;
+        const distEnd = 100 + Math.random() * 40;
+
+        const txMid = Math.cos(angle) * distMid;
+        const tyMid = Math.sin(angle) * distMid;
+        const txEnd = Math.cos(angle) * distEnd;
+        const tyEnd = Math.sin(angle) * distEnd;
+
+        const star = document.createElement('div');
+        star.className = 'shiny-sparkle';
+        star.style.left = '50%';
+        star.style.top = '50%';
+        star.style.setProperty('--tx-start', '0px');
+        star.style.setProperty('--ty-start', '0px');
+        star.style.setProperty('--tx-mid', `${txMid}px`);
+        star.style.setProperty('--ty-mid', `${tyMid}px`);
+        star.style.setProperty('--tx-end', `${txEnd}px`);
+        star.style.setProperty('--ty-end', `${tyEnd}px`);
+        star.style.animationDelay = `${(i * 35)}ms`;
+
+        shinyParticlesContainer.appendChild(star);
+    }
+}
+
+// --- Roll Animation & Presentation ---
+
+function roll() {
+    if (isRolling) return;
+    isRolling = true;
+    rollBtn.disabled = true;
+    rollBtn.classList.add('rolling');
+    rollBtn.textContent = "ROLLING...";
+
+    // 1. Reset Display: Show ball stage, hide pokemon stage
+    ballStage.style.display = 'flex';
+    pokemonReveal.style.display = 'none';
+    pokemonCanvas.classList.remove('revealed');
+    pokemonCanvas.classList.remove('shiny-glow');
+    pokemonSprite.classList.remove('revealed');
+    shinyBadge.style.display = 'none';
+    resultPokemon.textContent = "???";
+    resultGender.textContent = "???";
+
+    // Clean up shiny & tier cinematic effects
+    if (shinyFlashOverlay) shinyFlashOverlay.classList.remove('active');
+    if (shinyParticlesContainer) shinyParticlesContainer.innerHTML = '';
+    if (tierCinematicOverlay) tierCinematicOverlay.className = "tier-cinematic-overlay";
+    if (tierParticlesContainer) tierParticlesContainer.innerHTML = '';
+    if (tierAnnouncementBanner) tierAnnouncementBanner.classList.remove('show');
+    if (pokemonCanvas) {
+        pokemonCanvas.classList.remove('glow-준전설', 'glow-환상', 'glow-초전설');
+    }
+
+    // Clear canvas and stop ongoing animation
+    if (pokemonCanvas) {
+        const ctx = pokemonCanvas.getContext('2d');
+        ctx.clearRect(0, 0, pokemonCanvas.width, pokemonCanvas.height);
+    }
+    if (animInterval) {
+        clearInterval(animInterval);
+        animInterval = null;
+    }
+
+    // 2. Pre-execute 5-Stage RNG
+    const result = executeRoll();
+
+    // 3. Step 1: Show selected Ball & Shake
+    ballImg.src = `asset/pokeball/${result.ball.id}.png`;
+    ballImg.className = "ball-img shake";
+    resultBall.textContent = `${result.ball.name} (${(result.ball.rate * 100).toFixed(1)}%)`;
+    resultBall.style.color = "#fff";
+
+    // 흔들림 효과음 1차 (pb_move)
+    setTimeout(() => {
+        if (!isRolling) return;
+        if (typeof playSfx === 'function') playSfx('pb_move');
+    }, 120);
+
+    // Step 2: Reveal Type
+    setTimeout(() => {
+        if (!isRolling) return;
+        resultType.textContent = result.type;
+        resultType.style.color = TYPE_COLORS[result.type] || "#fff";
+        resultType.className = "type-badge";
+        resultType.style.backgroundColor = TYPE_COLORS[result.type] || "#333";
+    }, 320);
+
+    // 흔들림 효과음 2차 (pb_move)
+    setTimeout(() => {
+        if (!isRolling) return;
+        if (typeof playSfx === 'function') playSfx('pb_move');
+    }, 540);
+
+    // Step 3: Reveal Tier
+    setTimeout(() => {
+        if (!isRolling) return;
+        resultTier.textContent = result.tier;
+        const tierColor = {
+            "일반": "var(--tier-일반)",
+            "준전설": "var(--tier-준전설)",
+            "환상": "var(--tier-환상)",
+            "초전설": "var(--tier-초전설)"
+        }[result.tier];
+        resultTier.style.color = tierColor;
+    }, 680);
+
+    // 4. Ball Opening Animation & Pokemon Reveal
+    setTimeout(() => {
+        if (!isRolling) return;
+        ballImg.className = "ball-img";
+        ballImg.src = `asset/pokeball/${result.ball.id}_open.png`;
+
+        // Wait a tiny moment after ball opens, then reveal animated Pokemon
+        setTimeout(() => {
+            if (!isRolling) return;
+            triggerReveal(result);
+        }, 150);
+
+    }, 850);
+}
+
+function triggerReveal(result) {
+    // 뽑기 결과가 나왔을 때 pb_rel 사운드 출력
+    if (typeof playSfx === 'function') playSfx('pb_rel');
+
+    // Switch stages: Hide ball, Show pokemon stage
+    ballStage.style.display = 'none';
+    pokemonReveal.style.display = 'flex';
+
+    const genderKey = result.gender.includes("암컷") ? "female" : "male";
+    playPokemonAnimation(result.pokemon, result.isShiny, genderKey);
+    
+    // 이로치 연출 & 배지
+    if (result.isShiny) {
+        shinyBadge.style.display = 'inline-block';
+        triggerShinyEffects();
+    }
+
+    // 희귀 등급(준전설, 환상, 초전설) 특별 시네마틱 연출
+    if (result.tier === "준전설" || result.tier === "환상" || result.tier === "초전설") {
+        triggerTierCinematicEffects(result.tier);
+    }
+
+    // 정보창 갱신
+    resultPokemon.textContent = `#${result.pokemon.id} ${result.pokemon.name}`;
+    resultPokemon.style.color = result.isShiny ? "#ffd700" : "var(--text-primary)";
+    resultGender.textContent = result.gender;
+
+    // 통계 업데이트
+    totalRolls++;
+    totalRollsDisplay.textContent = totalRolls.toLocaleString();
+
+    // 인벤토리에 추가 & 도감 등록
+    inventory.push(result);
+    pokedexDiscovered.add(result.pokemon.id);
+
+    // UI 동기화
+    updateInventoryUI();
+    updatePokedexStats();
+
+    // 롤 상태 해제 (포켓몬을 확인할 수 있도록 딜레이 증가)
+    setTimeout(() => {
+        isRolling = false;
+        rollBtn.disabled = false;
+        rollBtn.classList.remove('rolling');
+        rollBtn.textContent = "ROLL";
+
+        // Auto Roll 연동 (다음 뽑기까지의 딜레이도 여유 있게 증가)
+        if (isAutoRollActive) {
+            setTimeout(roll, 850);
+        }
+    }, 900);
+}
+
+// --- Auto Roll ---
+autoRollToggle.addEventListener('click', () => {
+    isAutoRollActive = !isAutoRollActive;
+    if (isAutoRollActive) {
+        autoRollToggle.classList.add('active');
+        autoRollToggle.textContent = "AUTO ROLL: ON";
+        if (!isRolling) roll();
+    } else {
+        autoRollToggle.classList.remove('active');
+        autoRollToggle.textContent = "AUTO ROLL: OFF";
+    }
+});
+
+rollBtn.addEventListener('click', roll);
+
+// --- Inventory UI ---
+function updateInventoryUI() {
+    inventoryGrid.innerHTML = '';
+    
+    if (inventory.length === 0) {
+        const emptyMsg = document.createElement('div');
+        emptyMsg.style.gridColumn = "1 / -1";
+        emptyMsg.style.textAlign = "center";
+        emptyMsg.style.color = "var(--text-secondary)";
+        emptyMsg.style.padding = "40px 0";
+        emptyMsg.textContent = "보관함이 비어있습니다. 포켓몬을 뽑아보세요!";
+        inventoryGrid.appendChild(emptyMsg);
+        return;
+    }
+
+    // 최신 순 정렬
+    inventory.slice().reverse().forEach(item => {
+        const slot = document.createElement('div');
+        slot.className = `inv-slot tier-${item.tier}`;
+        if (item.isShiny) slot.classList.add('shiny');
+        if (item.isWorking) slot.classList.add('working');
+        if (item.isMega) slot.classList.add('mega');
+
+        const iconImg = document.createElement('img');
+        const iconSrc = getPokemonIconUrl(item.pokemon, item.isShiny, item.isMega, item.megaSprite);
+        iconImg.onerror = () => {
+            iconImg.src = `asset/pokemon/icons/1/${item.pokemon.id}.png`;
+        };
+        iconImg.src = iconSrc;
+        slot.appendChild(iconImg);
+
+        const nameLabel = document.createElement('span');
+        nameLabel.className = 'inv-slot-name';
+        nameLabel.textContent = getInventoryPokemonName(item);
+        slot.appendChild(nameLabel);
+
+        // Click to open detail modal
+        slot.addEventListener('click', () => {
+            if (item.isWorking) return; // 작업 중인 포켓몬은 조작 불가
+            openInventoryDetail(item);
+        });
+
+        inventoryGrid.appendChild(slot);
+    });
+}
+
+// 4. Play Animated Pokemon in Detail Modal
+function playDetailPokemonAnimation(pokemon, isShiny, gender, isMega = false, megaSprite = null) {
+    if (detailAnimInterval) {
+        clearInterval(detailAnimInterval);
+        detailAnimInterval = null;
+    }
+
+    if (!invDetailCanvas) return;
+    const ctx = invDetailCanvas.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+
+    // Check if Pokemon is Mega-evolved
+    if (isMega && megaSprite) {
+        const spriteUrl = (typeof getMegaSpriteUrl === 'function')
+            ? getMegaSpriteUrl(megaSprite, isShiny)
+            : (isShiny ? `asset/pokemon/shiny/${megaSprite}.png` : `asset/pokemon/${megaSprite}.png`);
+
+        if (typeof MEGA_ANIM_ATLAS !== 'undefined' && MEGA_ANIM_ATLAS[megaSprite]) {
+            const atlasData = MEGA_ANIM_ATLAS[megaSprite];
+            const sw = atlasData.s[0];
+            const sh = atlasData.s[1];
+            const frames = atlasData.f;
+            invDetailCanvas.width = sw;
+            invDetailCanvas.height = sh;
+
+            const img = new Image();
+            img.onload = () => {
+                let frameIdx = 0;
+                function renderMegaDetailFrame() {
+                    const f = frames[frameIdx];
+                    ctx.clearRect(0, 0, sw, sh);
+                    ctx.drawImage(img, f[0], f[1], f[2], f[3], f[4], f[5], f[2], f[3]);
+                    frameIdx = (frameIdx + 1) % frames.length;
+                }
+                renderMegaDetailFrame();
+                detailAnimInterval = setInterval(renderMegaDetailFrame, 80);
+            };
+            img.onerror = () => {
+                img.src = (typeof getMegaSpriteUrl === 'function') ? getMegaSpriteUrl(megaSprite, false) : `asset/pokemon/${megaSprite}.png`;
+            };
+            img.src = spriteUrl;
+            return;
+        } else {
+            const img = new Image();
+            img.onload = () => {
+                invDetailCanvas.width = img.width || 64;
+                invDetailCanvas.height = img.height || 64;
+                ctx.clearRect(0, 0, invDetailCanvas.width, invDetailCanvas.height);
+                ctx.drawImage(img, 0, 0);
+            };
+            img.onerror = () => {
+                img.src = (typeof getMegaSpriteUrl === 'function') ? getMegaSpriteUrl(megaSprite, false) : `asset/pokemon/${megaSprite}.png`;
+            };
+            img.src = spriteUrl;
+            return;
+        }
+    }
+
+    const fname = getBaseFileName(pokemon.id);
+    let key = fname;
+    let spriteUrl = `asset/pokemon/${fname}.png`;
+
+    if (isShiny) {
+        if (typeof POKEMON_ATLAS !== 'undefined' && (POKEMON_ATLAS[`s_${fname}`] || POKEMON_ATLAS[`s_${pokemon.id}`])) {
+            key = POKEMON_ATLAS[`s_${fname}`] ? `s_${fname}` : `s_${pokemon.id}`;
+            const sName = (typeof EXISTING_SHINY !== 'undefined' && EXISTING_SHINY.has(fname)) ? fname : String(pokemon.id);
+            spriteUrl = `asset/pokemon/shiny/${sName}.png`;
+        } else {
+            spriteUrl = `asset/pokemon/shiny/${fname}.png`;
+        }
+    } else if (gender === "female") {
+        if (typeof POKEMON_ATLAS !== 'undefined' && (POKEMON_ATLAS[`f_${fname}`] || POKEMON_ATLAS[`f_${pokemon.id}`])) {
+            key = POKEMON_ATLAS[`f_${fname}`] ? `f_${fname}` : `f_${pokemon.id}`;
+            const fName = (typeof EXISTING_FEMALE !== 'undefined' && EXISTING_FEMALE.has(fname)) ? fname : String(pokemon.id);
+            spriteUrl = `asset/pokemon/female/${fName}.png`;
+        }
+    }
+
+    const atlasData = (typeof POKEMON_ATLAS !== 'undefined') ? 
+        (POKEMON_ATLAS[key] || POKEMON_ATLAS[fname] || POKEMON_ATLAS[String(pokemon.id)]) : null;
+
+    const img = new Image();
+    img.onload = () => {
+        if (atlasData && atlasData.f && atlasData.f.length > 0) {
+            const sw = atlasData.s[0];
+            const sh = atlasData.s[1];
+            const frames = atlasData.f;
+
+            invDetailCanvas.width = sw;
+            invDetailCanvas.height = sh;
+
+            let frameIdx = 0;
+            function renderFrame() {
+                const f = frames[frameIdx]; // [fx, fy, fw, fh, sx, sy]
+                ctx.clearRect(0, 0, sw, sh);
+                ctx.drawImage(img, f[0], f[1], f[2], f[3], f[4], f[5], f[2], f[3]);
+                frameIdx = (frameIdx + 1) % frames.length;
+            }
+
+            renderFrame();
+            detailAnimInterval = setInterval(renderFrame, 80);
+        } else {
+            invDetailCanvas.width = 64;
+            invDetailCanvas.height = 64;
+            ctx.clearRect(0, 0, 64, 64);
+            ctx.drawImage(img, 0, 0, 64, 64, 0, 0, 64, 64);
+        }
+    };
+
+    img.onerror = () => {
+        if (spriteUrl !== `asset/pokemon/${fname}.png`) {
+            img.src = `asset/pokemon/${fname}.png`;
+        }
+    };
+
+    img.src = spriteUrl;
+}
+
+function closeDetailModal() {
+    if (detailAnimInterval) {
+        clearInterval(detailAnimInterval);
+        detailAnimInterval = null;
+    }
+    if (invDetailCanvas) {
+        const ctx = invDetailCanvas.getContext('2d');
+        ctx.clearRect(0, 0, invDetailCanvas.width, invDetailCanvas.height);
+    }
+    inventoryDetailModal.classList.remove('active');
+}
+
+function openInventoryDetail(item) {
+    if (typeof playSfx === 'function') playSfx('menu_open');
+    activeInventoryUid = item.uid;
+    const genderKey = item.gender.includes("암컷") ? "female" : "male";
+    playDetailPokemonAnimation(item.pokemon, item.isShiny, genderKey, item.isMega, item.megaSprite);
+
+    invDetailName.textContent = `#${item.pokemon.id} ${getInventoryPokemonName(item)} ${item.isShiny ? '⭐' : ''}`;
+    invDetailType.textContent = `타입: ${item.pokemon.types.join(' / ')}`;
+    invDetailTier.textContent = `등급: ${item.tier} (수익: +${item.income}/s)`;
+    invDetailGender.textContent = `성별: ${item.gender}`;
+
+    inventoryDetailModal.classList.add('active');
+}
+
+// 놓아주기 (Release)
+invReleaseBtn.addEventListener('click', () => {
+    if (!activeInventoryUid) return;
+    const idx = inventory.findIndex(item => item.uid === activeInventoryUid);
+    if (idx !== -1) {
+        inventory.splice(idx, 1);
+        updateInventoryUI();
+    }
+    closeDetailModal();
+});
+
+invCancelBtn.addEventListener('click', () => {
+    closeDetailModal();
+});
+
+// --- Pokédex (도감) UI ---
+
+function initPokedexFilters() {
+    // Populate type filter options
+    TYPE_LIST.forEach(t => {
+        const opt = document.createElement('option');
+        opt.value = t;
+        opt.textContent = t;
+        pokedexTypeFilter.appendChild(opt);
+    });
+
+    // Populate tier filter options
+    TIER_LIST.forEach(t => {
+        const opt = document.createElement('option');
+        opt.value = t;
+        opt.textContent = t;
+        pokedexTierFilter.appendChild(opt);
+    });
+
+    pokedexTypeFilter.addEventListener('change', renderPokedex);
+    pokedexTierFilter.addEventListener('change', renderPokedex);
+    pokedexGenFilter.addEventListener('change', renderPokedex);
+}
+
+function updatePokedexStats() {
+    pokedexDiscoveredEl.textContent = `발견: ${pokedexDiscovered.size}`;
+    pokedexTotalEl.textContent = `/ ${POKEMON_DB.length}`;
+}
+
+function renderPokedex() {
+    pokedexGrid.innerHTML = '';
+    const selType = pokedexTypeFilter.value;
+    const selTier = pokedexTierFilter.value;
+    const selGen = pokedexGenFilter.value;
+
+    const filtered = POKEMON_DB.filter(p => {
+        if (selType !== "all" && !p.types.includes(selType)) return false;
+        if (selTier !== "all" && p.tier !== selTier) return false;
+        if (selGen !== "all" && p.gen !== parseInt(selGen)) return false;
+        return true;
+    });
+
+    filtered.forEach(p => {
+        const isDiscovered = pokedexDiscovered.has(p.id);
+        const slot = document.createElement('div');
+        slot.className = `dex-slot ${isDiscovered ? 'discovered' : 'undiscovered'}`;
+
+        const idLabel = document.createElement('span');
+        idLabel.className = 'dex-id';
+        idLabel.textContent = `#${p.id}`;
+        slot.appendChild(idLabel);
+
+        const img = document.createElement('img');
+        if (isDiscovered) {
+            img.src = getPokemonIconUrl(p, false);
+            img.onerror = () => { img.src = `asset/pokemon/${p.id}.png`; };
+        } else {
+            // Silhouette or locked
+            img.src = `asset/pokemon/${p.id}.png`;
+            img.style.filter = "brightness(0) opacity(0.3)";
+        }
+        slot.appendChild(img);
+
+        const nameLabel = document.createElement('span');
+        nameLabel.className = 'dex-name';
+        nameLabel.textContent = isDiscovered ? p.name : "???";
+        slot.appendChild(nameLabel);
+
+        pokedexGrid.appendChild(slot);
+    });
+}
+
+// --- Workspace (작업실) Logic ---
+
+// Income Loop (1초마다 자동 수입)
+setInterval(() => {
+    let currentIncome = 0;
+    workspaceSlots.forEach(slotItem => {
+        if (slotItem) {
+            currentIncome += slotItem.income || 0;
+        }
+    });
+
+    if (currentIncome > 0) {
+        pokeCoins += currentIncome;
+        aShards = pokeCoins;
+        if (pokeCoinsDisplay) pokeCoinsDisplay.textContent = pokeCoins.toLocaleString();
+    }
+}, 1000);
+
+function updateWorkspaceUI() {
+    let activeWorkers = 0;
+    let totalIncome = 0;
+
+    for (let i = 0; i < 5; i++) {
+        const item = workspaceSlots[i];
+        const previewEl = document.getElementById(`ws-preview-${i}`);
+        const nameEl = document.getElementById(`ws-name-${i}`);
+        const rateEl = document.getElementById(`ws-rate-${i}`);
+        const btn = document.getElementById(`ws-btn-${i}`);
+
+        if (item) {
+            activeWorkers++;
+            totalIncome += item.income || 0;
+
+            previewEl.innerHTML = '';
+            const img = document.createElement('img');
+            img.src = getPokemonIconUrl(item.pokemon, item.isShiny, item.isMega, item.megaSprite);
+            img.onerror = () => { img.src = `asset/pokemon/icons/1/${item.pokemon.id}.png`; };
+            previewEl.appendChild(img);
+
+            nameEl.textContent = getInventoryPokemonName(item);
+            nameEl.style.color = "var(--text-primary)";
+            rateEl.textContent = `+${item.income || 0}/s`;
+
+            btn.textContent = "해제";
+            btn.classList.add('remove-mode');
+        } else {
+            previewEl.innerHTML = '<span class="ws-slot-icon">🏠</span>';
+            nameEl.textContent = "EMPTY";
+            nameEl.style.color = "var(--text-secondary)";
+            rateEl.textContent = "+0/s";
+
+            btn.textContent = "배치";
+            btn.classList.remove('remove-mode');
+        }
+    }
+
+    workspaceIncomeVal.textContent = `+${totalIncome} / sec`;
+    workspaceWorkersVal.textContent = `${activeWorkers} / 5`;
+}
+
+// Workspace Buttons
+for (let i = 0; i < 5; i++) {
+    const btn = document.getElementById(`ws-btn-${i}`);
+    btn.addEventListener('click', () => {
+        if (workspaceSlots[i]) {
+            // Remove from Workspace
+            const removed = workspaceSlots[i];
+            workspaceSlots[i] = null;
+
+            // Find in inventory and reset working state
+            const invItem = inventory.find(it => it.uid === removed.uid);
+            if (invItem) invItem.isWorking = false;
+
+            updateWorkspaceUI();
+            updateInventoryUI();
+        } else {
+            // Open Assign Modal
+            activeWorkspaceSlotIndex = i;
+            openWorkspaceSelectModal();
+        }
+    });
+}
+
+function openWorkspaceSelectModal() {
+    if (typeof playSfx === 'function') playSfx('menu_open');
+    wsSelectGrid.innerHTML = '';
+    const available = inventory.filter(item => !item.isWorking);
+
+    if (available.length === 0) {
+        const msg = document.createElement('div');
+        msg.style.gridColumn = "1 / -1";
+        msg.style.textAlign = "center";
+        msg.style.color = "var(--text-secondary)";
+        msg.style.padding = "30px 0";
+        msg.textContent = "배치 가능한 포켓몬이 없습니다. (보관함이 비어있거나 모두 작업 중입니다)";
+        wsSelectGrid.appendChild(msg);
+    } else {
+        available.forEach(item => {
+            const slot = document.createElement('div');
+            slot.className = `inv-slot tier-${item.tier}`;
+            if (item.isShiny) slot.classList.add('shiny');
+
+            const iconImg = document.createElement('img');
+            iconImg.src = getPokemonIconUrl(item.pokemon, item.isShiny, item.isMega, item.megaSprite);
+            iconImg.onerror = () => { iconImg.src = `asset/pokemon/icons/1/${item.pokemon.id}.png`; };
+            slot.appendChild(iconImg);
+
+            const nameLabel = document.createElement('span');
+            nameLabel.className = 'inv-slot-name';
+            nameLabel.textContent = `${getInventoryPokemonName(item)} (+${item.income}/s)`;
+            slot.appendChild(nameLabel);
+
+            slot.addEventListener('click', () => {
+                item.isWorking = true;
+                workspaceSlots[activeWorkspaceSlotIndex] = item;
+                workspaceSelectModal.classList.remove('active');
+                updateWorkspaceUI();
+                updateInventoryUI();
+            });
+
+            wsSelectGrid.appendChild(slot);
+        });
+    }
+
+    workspaceSelectModal.classList.add('active');
+}
+
+// --- Overlay Panel Toggle Listeners ---
+
+const closeBtns = document.querySelectorAll('.close-panel');
+closeBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+        inventoryPanel.classList.remove('active');
+        collectionPanel.classList.remove('active');
+        workspacePanel.classList.remove('active');
+        settingsPanel.classList.remove('active');
+        workspaceSelectModal.classList.remove('active');
+        const megaModal = document.getElementById('mega-modal');
+        if (megaModal) megaModal.classList.remove('active');
+        closeDetailModal();
+    });
+});
+
+inventoryBtn.addEventListener('click', (e) => {
+    if (e) e._sfxPlayed = true;
+    if (typeof playSfx === 'function') playSfx('menu_open');
+    updateInventoryUI();
+    inventoryPanel.classList.add('active');
+});
+
+collectionBtn.addEventListener('click', (e) => {
+    if (e) e._sfxPlayed = true;
+    if (typeof playSfx === 'function') playSfx('menu_open');
+    renderPokedex();
+    updatePokedexStats();
+    collectionPanel.classList.add('active');
+});
+
+workspaceBtn.addEventListener('click', (e) => {
+    if (e) e._sfxPlayed = true;
+    if (typeof playSfx === 'function') playSfx('menu_open');
+    updateWorkspaceUI();
+    workspacePanel.classList.add('active');
+});
+
+settingsBtn.addEventListener('click', (e) => {
+    if (e) e._sfxPlayed = true;
+    if (typeof playSfx === 'function') playSfx('menu_open');
+    settingsPanel.classList.add('active');
+    // Sync sliders to current volumes (defined in bgm.js)
+    if (typeof bgmVolume !== 'undefined') {
+        const bgmSlider = document.getElementById('bgm-volume-slider');
+        const bgmVal = document.getElementById('bgm-volume-value');
+        if (bgmSlider) { bgmSlider.value = Math.round(bgmVolume * 100); updateSliderGradient(bgmSlider); }
+        if (bgmVal) bgmVal.textContent = Math.round(bgmVolume * 100) + '%';
+    }
+    if (typeof sfxVolume !== 'undefined') {
+        const sfxSlider = document.getElementById('sfx-volume-slider');
+        const sfxVal = document.getElementById('sfx-volume-value');
+        if (sfxSlider) { sfxSlider.value = Math.round(sfxVolume * 100); updateSliderGradient(sfxSlider); }
+        if (sfxVal) sfxVal.textContent = Math.round(sfxVolume * 100) + '%';
+    }
+});
+
+function updateSliderGradient(slider) {
+    const pct = ((slider.value - slider.min) / (slider.max - slider.min)) * 100;
+    slider.style.background = `linear-gradient(to right, var(--accent-color) 0%, var(--accent-color) ${pct}%, rgba(255,255,255,0.15) ${pct}%, rgba(255,255,255,0.15) 100%)`;
+}
+
+document.querySelectorAll('.volume-slider').forEach(slider => {
+    slider.addEventListener('input', () => updateSliderGradient(slider));
+    updateSliderGradient(slider);
+});
+
+// --- Secret Shiny Cheat Key Listener (Press 's', 'h', 'i' in sequence) ---
+window.addEventListener('keydown', (e) => {
+    // Ignore input if user is in an input field
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA')) {
+        return;
+    }
+
+    let key = e.key.toLowerCase();
+    // Support Korean IME keys matching s, h, i ('ㄴ' -> 's', 'ㅗ' -> 'h', 'ㅑ' -> 'i')
+    if (key === 'ㄴ') key = 's';
+    if (key === 'ㅗ') key = 'h';
+    if (key === 'ㅑ') key = 'i';
+
+    cheatKeyBuffer.push(key);
+    if (cheatKeyBuffer.length > 5) {
+        cheatKeyBuffer.shift();
+    }
+
+    const lastThree = cheatKeyBuffer.slice(-3).join('');
+    if (lastThree === 'shi') {
+        forceNextShiny = true;
+        cheatKeyBuffer = []; // reset buffer
+        if (shinyCheatIndicator) {
+            shinyCheatIndicator.classList.add('active');
+        }
+        console.log("✨ [CHEAT ACTIVATED] Next Pokemon roll is guaranteed SHINY!");
+    }
+});
+
+// ==================== Arena & Zone Rotation System ====================
+
+const ARENA_LIST = [
+    { id: 'plains',            name: '평원',      hasDecor: true,  bgm: 'plains' },
+    { id: 'grass',             name: '풀밭',      hasDecor: false, bgm: 'grass' },
+    { id: 'tall_grass',        name: '키 큰 풀밭', hasDecor: false, bgm: 'tall_grass' },
+    { id: 'meadow',            name: '꽃밭',      hasDecor: true,  bgm: 'meadow' },
+    { id: 'forest',            name: '숲',        hasDecor: false, bgm: 'forest' },
+    { id: 'snowy_forest',      name: '설원 숲',   hasDecor: true,  bgm: 'snowy_forest' },
+    { id: 'swamp',             name: '늪지대',    hasDecor: false, bgm: 'swamp' },
+    { id: 'beach',             name: '해변',      hasDecor: true,  bgm: 'beach' },
+    { id: 'lake',              name: '호수',      hasDecor: true,  bgm: 'lake' },
+    { id: 'seabed',            name: '해저',      hasDecor: true,  bgm: 'seabed' },
+    { id: 'sea',               name: '바다',      hasDecor: false, bgm: 'sea' },
+    { id: 'cave',              name: '동굴',      hasDecor: true,  bgm: 'cave' },
+    { id: 'ice_cave',          name: '빙하 동굴', hasDecor: true,  bgm: 'ice_cave' },
+    { id: 'fairy_cave',        name: '페어리 동굴',hasDecor: true,  bgm: 'fairy_cave' },
+    { id: 'mountain',          name: '산악 지대', hasDecor: true,  bgm: 'mountain' },
+    { id: 'volcano',           name: '화산',      hasDecor: true,  bgm: 'volcano' },
+    { id: 'badlands',          name: '황무지',    hasDecor: true,  bgm: 'badlands' },
+    { id: 'desert',            name: '사막',      hasDecor: true,  bgm: 'desert' },
+    { id: 'wasteland',         name: '폐허',      hasDecor: true,  bgm: 'wasteland' },
+    { id: 'abyss',             name: '심해',      hasDecor: true,  bgm: 'abyss' },
+    { id: 'space',             name: '우주',      hasDecor: false, bgm: 'space' },
+    { id: 'ruins',             name: '고대 유적', hasDecor: true,  bgm: 'ruins' },
+    { id: 'temple',            name: '사원',      hasDecor: true,  bgm: 'temple' },
+    { id: 'graveyard',         name: '공동묘지',  hasDecor: true,  bgm: 'graveyard' },
+    { id: 'dojo',              name: '도장',      hasDecor: false, bgm: 'dojo' },
+    { id: 'factory',           name: '공장',      hasDecor: true,  bgm: 'factory' },
+    { id: 'power_plant',       name: '발전소',    hasDecor: true,  bgm: 'power_plant', animatedB3: true },
+    { id: 'laboratory',        name: '연구소',    hasDecor: true,  bgm: 'laboratory' },
+    { id: 'construction_site', name: '공사장',    hasDecor: true,  bgm: 'construction_site' },
+    { id: 'slum',              name: '슬럼가',    hasDecor: false, bgm: 'slum' },
+    { id: 'town',              name: '마을',      hasDecor: false, bgm: 'town' },
+    { id: 'metropolis',        name: '대도시',    hasDecor: true,  bgm: 'metropolis' },
+    { id: 'island',            name: '고도 섬',   hasDecor: true,  bgm: 'island' },
+    { id: 'rockycoast',        name: '암석 해안', hasDecor: true,  bgm: 'rocky_coast' },
+    { id: 'jungle',            name: '정글',      hasDecor: true,  bgm: 'jungle' },
+    { id: 'well',              name: '우물 속',   hasDecor: true,  bgm: 'well' },
+    { id: 'end',               name: '엔드',      hasDecor: true,  bgm: 'end', animated: true }
+];
+
+// End platform sprite frames (extracted from asset/arenas/end_b.json)
+const END_PLATFORM_FRAMES = [
+    { frame: { x: 0, y: 0, w: 130, h: 34 }, spriteSourceSize: { x: 151, y: 57, w: 130, h: 34 } },
+    { frame: { x: 0, y: 0, w: 130, h: 34 }, spriteSourceSize: { x: 151, y: 57, w: 130, h: 34 } },
+    { frame: { x: 0, y: 34, w: 130, h: 34 }, spriteSourceSize: { x: 151, y: 57, w: 130, h: 34 } },
+    { frame: { x: 0, y: 34, w: 130, h: 34 }, spriteSourceSize: { x: 151, y: 57, w: 130, h: 34 } },
+    { frame: { x: 0, y: 68, w: 130, h: 34 }, spriteSourceSize: { x: 151, y: 57, w: 130, h: 34 } },
+    { frame: { x: 0, y: 68, w: 130, h: 34 }, spriteSourceSize: { x: 151, y: 57, w: 130, h: 34 } },
+    { frame: { x: 0, y: 102, w: 130, h: 34 }, spriteSourceSize: { x: 151, y: 57, w: 130, h: 34 } },
+    { frame: { x: 0, y: 102, w: 130, h: 34 }, spriteSourceSize: { x: 151, y: 57, w: 130, h: 34 } },
+    { frame: { x: 0, y: 136, w: 130, h: 34 }, spriteSourceSize: { x: 151, y: 57, w: 130, h: 34 } },
+    { frame: { x: 0, y: 136, w: 130, h: 34 }, spriteSourceSize: { x: 151, y: 57, w: 130, h: 34 } },
+    { frame: { x: 0, y: 102, w: 130, h: 34 }, spriteSourceSize: { x: 151, y: 57, w: 130, h: 34 } },
+    { frame: { x: 0, y: 102, w: 130, h: 34 }, spriteSourceSize: { x: 151, y: 57, w: 130, h: 34 } },
+    { frame: { x: 0, y: 68, w: 130, h: 34 }, spriteSourceSize: { x: 151, y: 57, w: 130, h: 34 } },
+    { frame: { x: 0, y: 68, w: 130, h: 34 }, spriteSourceSize: { x: 151, y: 57, w: 130, h: 34 } },
+    { frame: { x: 0, y: 34, w: 130, h: 34 }, spriteSourceSize: { x: 151, y: 57, w: 130, h: 34 } },
+    { frame: { x: 0, y: 34, w: 130, h: 34 }, spriteSourceSize: { x: 151, y: 57, w: 130, h: 34 } }
+];
+
+// End platform decor 3 animated sprite frames (extracted from asset/arenas/end_b_3.json)
+const END_B3_FRAMES = [
+    { frame: { x: 0, y: 0, w: 74, h: 41 }, spriteSourceSize: { x: 220, y: 29, w: 74, h: 41 } },
+    { frame: { x: 0, y: 0, w: 74, h: 41 }, spriteSourceSize: { x: 220, y: 29, w: 74, h: 41 } },
+    { frame: { x: 74, y: 0, w: 74, h: 41 }, spriteSourceSize: { x: 220, y: 29, w: 74, h: 41 } },
+    { frame: { x: 74, y: 0, w: 74, h: 41 }, spriteSourceSize: { x: 220, y: 29, w: 74, h: 41 } },
+    { frame: { x: 0, y: 41, w: 74, h: 41 }, spriteSourceSize: { x: 220, y: 29, w: 74, h: 41 } },
+    { frame: { x: 0, y: 41, w: 74, h: 41 }, spriteSourceSize: { x: 220, y: 29, w: 74, h: 41 } },
+    { frame: { x: 74, y: 41, w: 74, h: 41 }, spriteSourceSize: { x: 220, y: 29, w: 74, h: 41 } },
+    { frame: { x: 74, y: 41, w: 74, h: 41 }, spriteSourceSize: { x: 220, y: 29, w: 74, h: 41 } },
+    { frame: { x: 0, y: 82, w: 74, h: 41 }, spriteSourceSize: { x: 220, y: 29, w: 74, h: 41 } },
+    { frame: { x: 0, y: 82, w: 74, h: 41 }, spriteSourceSize: { x: 220, y: 29, w: 74, h: 41 } },
+    { frame: { x: 74, y: 41, w: 74, h: 41 }, spriteSourceSize: { x: 220, y: 29, w: 74, h: 41 } },
+    { frame: { x: 74, y: 41, w: 74, h: 41 }, spriteSourceSize: { x: 220, y: 29, w: 74, h: 41 } },
+    { frame: { x: 0, y: 41, w: 74, h: 41 }, spriteSourceSize: { x: 220, y: 29, w: 74, h: 41 } },
+    { frame: { x: 0, y: 41, w: 74, h: 41 }, spriteSourceSize: { x: 220, y: 29, w: 74, h: 41 } },
+    { frame: { x: 74, y: 0, w: 74, h: 41 }, spriteSourceSize: { x: 220, y: 29, w: 74, h: 41 } },
+    { frame: { x: 74, y: 0, w: 74, h: 41 }, spriteSourceSize: { x: 220, y: 29, w: 74, h: 41 } }
+];
+
+// Power Plant b_3 animated sprite frames (extracted from asset/arenas/power_plant_b_3.json)
+// Sheet: 121x49, 6 frames — electric spark flickering effect
+const POWER_PLANT_B3_FRAMES = [
+    { frame: { x: 85, y: 0, w: 36, h: 47 }, spriteSourceSize: { x: 243, y: 26, w: 36, h: 47 } },
+    { frame: { x: 85, y: 0, w: 36, h: 47 }, spriteSourceSize: { x: 243, y: 26, w: 36, h: 47 } },
+    { frame: { x: 0, y: 0, w: 43, h: 49 }, spriteSourceSize: { x: 243, y: 24, w: 43, h: 49 } },
+    { frame: { x: 0, y: 0, w: 43, h: 49 }, spriteSourceSize: { x: 243, y: 24, w: 43, h: 49 } },
+    { frame: { x: 43, y: 0, w: 42, h: 49 }, spriteSourceSize: { x: 243, y: 24, w: 42, h: 49 } },
+    { frame: { x: 43, y: 0, w: 42, h: 49 }, spriteSourceSize: { x: 243, y: 24, w: 42, h: 49 } }
+];
+
+let arenaAnimInterval = null;
+let endPlatformImage = null;
+let endB3Image = null;
+let powerPlantB3Image = null;
+
+function stopArenaAnimation() {
+    if (arenaAnimInterval) {
+        clearInterval(arenaAnimInterval);
+        arenaAnimInterval = null;
+    }
+}
+
+function startEndPlatformAnimation() {
+    stopArenaAnimation();
+    if (!arenaPlatformCanvas || !arenaPlatformDecorCanvas) return;
+
+    if (!endPlatformImage) {
+        endPlatformImage = new Image();
+        endPlatformImage.src = 'asset/arenas/end_b.png';
+    }
+    if (!endB3Image) {
+        endB3Image = new Image();
+        endB3Image.src = 'asset/arenas/end_b_3.png';
+    }
+
+    const ctxBase = arenaPlatformCanvas.getContext('2d');
+    const ctxB3 = arenaPlatformDecorCanvas.getContext('2d');
+    ctxBase.imageSmoothingEnabled = false;
+    ctxB3.imageSmoothingEnabled = false;
+
+    let frameIndex = 0;
+    const render = () => {
+        // Render Base Platform (end_b)
+        if (endPlatformImage.complete && endPlatformImage.naturalWidth > 0) {
+            const f = END_PLATFORM_FRAMES[frameIndex];
+            ctxBase.clearRect(0, 0, 320, 132);
+            ctxBase.drawImage(
+                endPlatformImage,
+                f.frame.x, f.frame.y, f.frame.w, f.frame.h,
+                f.spriteSourceSize.x, f.spriteSourceSize.y, f.spriteSourceSize.w, f.spriteSourceSize.h
+            );
+        }
+
+        // Render Animated Decor 3 (end_b_3)
+        if (endB3Image.complete && endB3Image.naturalWidth > 0) {
+            const f3 = END_B3_FRAMES[frameIndex];
+            ctxB3.clearRect(0, 0, 320, 132);
+            ctxB3.drawImage(
+                endB3Image,
+                f3.frame.x, f3.frame.y, f3.frame.w, f3.frame.h,
+                f3.spriteSourceSize.x, f3.spriteSourceSize.y, f3.spriteSourceSize.w, f3.spriteSourceSize.h
+            );
+        }
+
+        frameIndex = (frameIndex + 1) % END_PLATFORM_FRAMES.length;
+    };
+
+    render();
+    arenaAnimInterval = setInterval(render, 120);
+}
+
+function startPowerPlantB3Animation() {
+    // Runs only the decor-canvas (layer 4) with the electric spark frames
+    stopArenaAnimation();
+    if (!arenaPlatformDecorCanvas) return;
+
+    if (!powerPlantB3Image) {
+        powerPlantB3Image = new Image();
+        powerPlantB3Image.src = 'asset/arenas/power_plant_b_3.png';
+    }
+
+    const ctxB3 = arenaPlatformDecorCanvas.getContext('2d');
+    ctxB3.imageSmoothingEnabled = false;
+
+    let frameIndex = 0;
+    const render = () => {
+        if (!powerPlantB3Image.complete || powerPlantB3Image.naturalWidth === 0) return;
+        const f = POWER_PLANT_B3_FRAMES[frameIndex];
+        ctxB3.clearRect(0, 0, 320, 132);
+        ctxB3.drawImage(
+            powerPlantB3Image,
+            f.frame.x, f.frame.y, f.frame.w, f.frame.h,
+            f.spriteSourceSize.x, f.spriteSourceSize.y, f.spriteSourceSize.w, f.spriteSourceSize.h
+        );
+        frameIndex = (frameIndex + 1) % POWER_PLANT_B3_FRAMES.length;
+    };
+
+    render();
+    // Faster flicker to mimic electric sparks (80ms)
+    arenaAnimInterval = setInterval(render, 80);
+}
+
+let currentArenaIndex = 0;
+let arenaTimeRemaining = 300; // 5분 (300초)
+let arenaTimerInterval = null;
+
+function formatArenaTime(seconds) {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function updateArena(index) {
+    currentArenaIndex = (index + ARENA_LIST.length) % ARENA_LIST.length;
+    const arena = ARENA_LIST[currentArenaIndex];
+
+    if (currentAreaNameEl) {
+        currentAreaNameEl.textContent = arena.name;
+    }
+
+    if (arenaBgLayer) {
+        arenaBgLayer.style.backgroundImage = `url('asset/arenas/${arena.id}_bg.png')`;
+    }
+
+    // Update BGM
+    if (typeof updateBgmForArena === 'function') {
+        updateBgmForArena(arena);
+    }
+
+    // Platform (Animated or Static Base)
+    if (arena.animated && arena.id === 'end') {
+        if (arenaPlatformBase) arenaPlatformBase.style.display = 'none';
+        if (arenaPlatformCanvas) arenaPlatformCanvas.style.display = 'block';
+        if (arenaPlatformDecor3) arenaPlatformDecor3.style.display = 'none';
+        if (arenaPlatformDecorCanvas) arenaPlatformDecorCanvas.style.display = 'block';
+        startEndPlatformAnimation();
+    } else if (arena.animatedB3 && arena.id === 'power_plant') {
+        stopArenaAnimation();
+        // Static base platform
+        if (arenaPlatformCanvas) arenaPlatformCanvas.style.display = 'none';
+        if (arenaPlatformBase) {
+            arenaPlatformBase.style.display = 'block';
+            arenaPlatformBase.src = `asset/arenas/${arena.id}_b.png`;
+        }
+        // Animated decor-3 canvas (electric spark)
+        if (arenaPlatformDecor3) arenaPlatformDecor3.style.display = 'none';
+        if (arenaPlatformDecorCanvas) arenaPlatformDecorCanvas.style.display = 'block';
+        startPowerPlantB3Animation();
+    } else {
+        stopArenaAnimation();
+        if (arenaPlatformCanvas) arenaPlatformCanvas.style.display = 'none';
+        if (arenaPlatformDecorCanvas) arenaPlatformDecorCanvas.style.display = 'none';
+        if (arenaPlatformBase) {
+            arenaPlatformBase.style.display = 'block';
+            arenaPlatformBase.src = `asset/arenas/${arena.id}_b.png`;
+        }
+    }
+
+    const hasDecor = arena.hasDecor !== false;
+
+    // Decor 1 (Back aura/tufts: _b_1)
+    if (arenaPlatformDecor1) {
+        if (hasDecor) {
+            arenaPlatformDecor1.src = `asset/arenas/${arena.id}_b_1.png`;
+            arenaPlatformDecor1.style.display = 'block';
+        } else {
+            arenaPlatformDecor1.src = '';
+            arenaPlatformDecor1.style.display = 'none';
+        }
+    }
+
+    // Decor 2 (Mid rocks/crystals: _b_2)
+    if (arenaPlatformDecor2) {
+        if (hasDecor) {
+            arenaPlatformDecor2.src = `asset/arenas/${arena.id}_b_2.png`;
+            arenaPlatformDecor2.style.display = 'block';
+        } else {
+            arenaPlatformDecor2.src = '';
+            arenaPlatformDecor2.style.display = 'none';
+        }
+    }
+
+    // Decor 3 (Front detail: _b_3) - for static arenas (not end, not power_plant animatedB3)
+    const isAnimatedDecor3 = (arena.animated && arena.id === 'end') || (arena.animatedB3 && arena.id === 'power_plant');
+    if (arenaPlatformDecor3 && !isAnimatedDecor3) {
+        if (hasDecor) {
+            arenaPlatformDecor3.src = `asset/arenas/${arena.id}_b_3.png`;
+            arenaPlatformDecor3.style.display = 'block';
+        } else {
+            arenaPlatformDecor3.src = '';
+            arenaPlatformDecor3.style.display = 'none';
+        }
+    }
+}
+
+function startArenaTimer() {
+    if (arenaTimerInterval) clearInterval(arenaTimerInterval);
+
+    if (areaTimerValEl) {
+        areaTimerValEl.textContent = formatArenaTime(arenaTimeRemaining);
+    }
+
+    arenaTimerInterval = setInterval(() => {
+        arenaTimeRemaining--;
+        if (arenaTimeRemaining <= 0) {
+            arenaTimeRemaining = 300; // 5분 리셋
+            updateArena(currentArenaIndex + 1);
+        }
+        if (areaTimerValEl) {
+            areaTimerValEl.textContent = formatArenaTime(arenaTimeRemaining);
+        }
+    }, 1000);
+}
+
+if (areaDisplayBtn) {
+    areaDisplayBtn.addEventListener('click', () => {
+        arenaTimeRemaining = 300; // 5분 리셋
+        updateArena(currentArenaIndex + 1);
+        if (areaTimerValEl) {
+            areaTimerValEl.textContent = formatArenaTime(arenaTimeRemaining);
+        }
+    });
+}
+
+// ==================== Mega Evolution System ====================
+
+// Mega Evolution Income Balance by Tier (초당 소득 명세)
+// 일반: 50/s, 준전설: 250/s, 환상: 500/s, 초전설: 1000/s
+const MEGA_INCOME_BY_TIER = {
+    "일반": 50,
+    "준전설": 250,
+    "환상": 500,
+    "초전설": 1000
+};
+
+// Player's Mega Stone Inventory: { [stoneId]: quantity }
+let ownedMegaStones = {};
+
+// 5-Minute Mega Stone Mart Stock & Timer (300 seconds)
+let megaShopStock = [];
+let megaShopTimer = 300;
+let megaShopTimerInterval = null;
+let megaCardAnimIntervals = [];
+
+function clearMegaCardAnimations() {
+    megaCardAnimIntervals.forEach(id => clearInterval(id));
+    megaCardAnimIntervals = [];
+}
+
+// Rotate Mega Stone Mart: 3 Random Items from the 95 items (93 mega stones + 쪽빛 구슬 + 주홍 구슬)
+function rotateMegaShopStock() {
+    if (typeof MEGA_ITEMS === 'undefined' || MEGA_ITEMS.length === 0) return;
+    const shuffled = MEGA_ITEMS.slice().sort(() => 0.5 - Math.random());
+    megaShopStock = shuffled.slice(0, 3);
+}
+
+function updateMegaShopTimerDisplay() {
+    const timerEl = document.getElementById('mega-shop-timer');
+    if (!timerEl) return;
+    const minutes = Math.floor(megaShopTimer / 60);
+    const seconds = megaShopTimer % 60;
+    timerEl.textContent = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+function initMegaShopSystem() {
+    rotateMegaShopStock();
+    updateMegaShopTimerDisplay();
+
+    if (megaShopTimerInterval) clearInterval(megaShopTimerInterval);
+    megaShopTimerInterval = setInterval(() => {
+        megaShopTimer--;
+        if (megaShopTimer <= 0) {
+            megaShopTimer = 300;
+            rotateMegaShopStock();
+            if (megaModal && megaModal.classList.contains('active') && megaTabShop && megaTabShop.classList.contains('active')) {
+                renderMegaShop();
+            }
+        }
+        updateMegaShopTimerDisplay();
+    }, 1000);
+
+    // Refresh button: immediately rotate stock and reset timer
+    const refreshBtn = document.getElementById('mega-shop-refresh-btn');
+    if (refreshBtn) {
+        refreshBtn.addEventListener('click', () => {
+            // Spin animation feedback
+            refreshBtn.disabled = true;
+            refreshBtn.classList.add('spinning');
+            setTimeout(() => {
+                refreshBtn.classList.remove('spinning');
+                refreshBtn.disabled = false;
+            }, 500);
+
+            // Reset timer and rotate stock
+            megaShopTimer = 300;
+            rotateMegaShopStock();
+            updateMegaShopTimerDisplay();
+            renderMegaShop();
+        });
+    }
+}
+
+// Mega Evolution DOM Elements
+const megaTriggerBtn = document.getElementById('mega-trigger-btn');
+const megaAvailableBadge = document.getElementById('mega-available-badge');
+const megaModal = document.getElementById('mega-modal');
+const closeMegaModalBtn = document.getElementById('close-mega-modal');
+const megaTabEvoBtn = document.getElementById('mega-tab-evo-btn');
+const megaTabBagBtn = document.getElementById('mega-tab-bag-btn');
+const megaTabShopBtn = document.getElementById('mega-tab-shop-btn');
+const megaTabEvo = document.getElementById('mega-tab-evo');
+const megaTabBag = document.getElementById('mega-tab-bag');
+const megaTabShop = document.getElementById('mega-tab-shop');
+const megaPokemonGrid = document.getElementById('mega-pokemon-grid');
+const megaBagGrid = document.getElementById('mega-bag-grid');
+const megaBagTotalTypes = document.getElementById('mega-bag-total-types');
+const megaBagTotalCount = document.getElementById('mega-bag-total-count');
+const megaStonesCountSummary = document.getElementById('mega-stones-count-summary');
+const megaOpenBagBtn = document.getElementById('mega-open-bag-btn');
+const megaBagToShopBtn = document.getElementById('mega-bag-to-shop-btn');
+const megaShopGrid = document.getElementById('mega-shop-grid');
+const megaShopCoinsVal = document.getElementById('mega-shop-coins-val');
+const megaStonesOwnedBar = document.getElementById('mega-stones-owned-bar');
+
+// Open / Close Mega Modal
+if (megaTriggerBtn) {
+    megaTriggerBtn.addEventListener('click', (e) => {
+        if (e) e._sfxPlayed = true;
+        openMegaModal('evo');
+    });
+}
+
+if (closeMegaModalBtn) {
+    closeMegaModalBtn.addEventListener('click', () => {
+        if (megaModal) megaModal.classList.remove('active');
+        clearMegaCardAnimations();
+    });
+}
+
+// Tab Switching
+if (megaTabEvoBtn) {
+    megaTabEvoBtn.addEventListener('click', () => switchMegaTab('evo'));
+}
+if (megaTabBagBtn) {
+    megaTabBagBtn.addEventListener('click', () => switchMegaTab('bag'));
+}
+if (megaTabShopBtn) {
+    megaTabShopBtn.addEventListener('click', () => switchMegaTab('shop'));
+}
+if (megaOpenBagBtn) {
+    megaOpenBagBtn.addEventListener('click', () => switchMegaTab('bag'));
+}
+if (megaBagToShopBtn) {
+    megaBagToShopBtn.addEventListener('click', () => switchMegaTab('shop'));
+}
+
+function switchMegaTab(tabName) {
+    clearMegaCardAnimations();
+    [megaTabEvoBtn, megaTabBagBtn, megaTabShopBtn].forEach(b => { if (b) b.classList.remove('active'); });
+    [megaTabEvo, megaTabBag, megaTabShop].forEach(t => { if (t) t.classList.remove('active'); });
+
+    if (tabName === 'evo') {
+        if (megaTabEvoBtn) megaTabEvoBtn.classList.add('active');
+        if (megaTabEvo) megaTabEvo.classList.add('active');
+        renderMegaEvolutionChamber();
+    } else if (tabName === 'bag') {
+        if (megaTabBagBtn) megaTabBagBtn.classList.add('active');
+        if (megaTabBag) megaTabBag.classList.add('active');
+        renderMegaStoneBag();
+    } else {
+        if (megaTabShopBtn) megaTabShopBtn.classList.add('active');
+        if (megaTabShop) megaTabShop.classList.add('active');
+        renderMegaShop();
+    }
+}
+
+function openMegaModal(defaultTab = 'evo', fromUser = true) {
+    if (!megaModal) return;
+    if (fromUser && typeof playSfx === 'function') playSfx('menu_open');
+    switchMegaTab(defaultTab);
+    megaModal.classList.add('active');
+}
+
+// Update Mega Trigger Badge on Right Action Bar
+function updateMegaBadge() {
+    if (!megaAvailableBadge) return;
+    let readyCount = 0;
+    inventory.forEach(item => {
+        if (item.isMega) return;
+        const stones = (typeof getCompatibleStonesForPokemon === 'function') ? 
+            getCompatibleStonesForPokemon(item.pokemon.id) : [];
+        const hasStone = stones.some(st => (ownedMegaStones[st.id] || 0) > 0);
+        if (hasStone) readyCount++;
+    });
+
+    if (readyCount > 0) {
+        megaAvailableBadge.textContent = readyCount;
+        megaAvailableBadge.style.display = 'flex';
+    } else {
+        megaAvailableBadge.style.display = 'none';
+    }
+}
+
+// Render Owned Stones Preview in Chamber Banner & Mega Bag
+function renderOwnedStonesBar() {
+    const ownedIds = Object.keys(ownedMegaStones).filter(id => (ownedMegaStones[id] || 0) > 0);
+    let totalCount = 0;
+    ownedIds.forEach(id => { totalCount += (ownedMegaStones[id] || 0); });
+
+    if (megaStonesCountSummary) {
+        megaStonesCountSummary.textContent = `보유 메가스톤: ${ownedIds.length}종 (${totalCount}개)`;
+    }
+
+    if (megaStonesOwnedBar) {
+        megaStonesOwnedBar.innerHTML = '';
+        if (ownedIds.length === 0) {
+            megaStonesOwnedBar.innerHTML = '<span style="font-size:0.75rem; color:#888;">(보유 중인 메가스톤이 없습니다. 상점에서 구매하세요!)</span>';
+        } else {
+            ownedIds.forEach(id => {
+                const stone = (typeof MEGA_ITEM_BY_ID !== 'undefined') ? MEGA_ITEM_BY_ID[id] : null;
+                if (!stone) return;
+                const count = ownedMegaStones[id];
+                const pill = document.createElement('div');
+                pill.className = 'mega-stone-pill';
+                pill.innerHTML = `
+                    <img src="asset/items/${stone.file}" class="mega-stone-pill-img" alt="${stone.name}">
+                    <span>${stone.name}</span>
+                    <span style="color:#ffd700; font-weight:800;">x${count}</span>
+                `;
+                megaStonesOwnedBar.appendChild(pill);
+            });
+        }
+    }
+}
+
+// Render Tab 2: Mega Stone Storage (보관함)
+function renderMegaStoneBag() {
+    const ownedIds = Object.keys(ownedMegaStones).filter(id => (ownedMegaStones[id] || 0) > 0);
+    let totalCount = 0;
+    ownedIds.forEach(id => { totalCount += (ownedMegaStones[id] || 0); });
+
+    if (megaBagTotalTypes) megaBagTotalTypes.textContent = ownedIds.length;
+    if (megaBagTotalCount) megaBagTotalCount.textContent = totalCount;
+    if (megaStonesCountSummary) megaStonesCountSummary.textContent = `보유 메가스톤: ${ownedIds.length}종 (${totalCount}개)`;
+
+    if (!megaBagGrid) return;
+    megaBagGrid.innerHTML = '';
+
+    if (ownedIds.length === 0) {
+        const emptyBox = document.createElement('div');
+        emptyBox.className = 'mega-bag-empty';
+        emptyBox.innerHTML = `
+            <div class="mega-bag-empty-icon">🎒</div>
+            <div class="mega-bag-empty-title">메가스톤 보관함이 비어있습니다</div>
+            <div class="mega-bag-empty-desc">아직 구매한 메가스톤이나 구슬이 없습니다.<br>상점에서 마음에 드는 메가스톤을 구매해보세요!</div>
+            <button class="mega-bag-empty-btn" id="mega-bag-empty-shop-btn">🛒 메가스톤 상점 바로가기</button>
+        `;
+        megaBagGrid.appendChild(emptyBox);
+        const shopBtn = emptyBox.querySelector('#mega-bag-empty-shop-btn');
+        if (shopBtn) {
+            shopBtn.addEventListener('click', () => switchMegaTab('shop'));
+        }
+        return;
+    }
+
+    // Sort by stone name
+    const sortedStones = ownedIds
+        .map(id => (typeof MEGA_ITEM_BY_ID !== 'undefined') ? MEGA_ITEM_BY_ID[id] : null)
+        .filter(st => !!st)
+        .sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+
+    sortedStones.forEach(stone => {
+        const count = ownedMegaStones[stone.id] || 0;
+        const matchingInventoryCount = inventory.filter(item => item.pokemon.id === stone.pokemonId).length;
+
+        const card = document.createElement('div');
+        card.className = 'mega-bag-card';
+        card.innerHTML = `
+            <div class="mega-bag-card-top">
+                <div class="mega-bag-icon-box">
+                    <img src="asset/items/${stone.file}" class="mega-bag-item-img" alt="${stone.name}">
+                </div>
+                <div class="mega-bag-info-box">
+                    <div class="mega-bag-card-name">${stone.name}</div>
+                    <div class="mega-bag-card-target">대상: <strong>${stone.pokemonName}</strong> <span class="mega-bag-tier-tag">(${stone.tier})</span></div>
+                </div>
+                <div class="mega-bag-card-badge">x${count}</div>
+            </div>
+            <div class="mega-bag-card-desc">${stone.description}</div>
+            <div class="mega-bag-card-footer">
+                <span class="mega-bag-inv-status ${matchingInventoryCount > 0 ? 'has-pokemon' : ''}">
+                    ${matchingInventoryCount > 0 ? `✓ 보관함 보유 중 (${matchingInventoryCount}마리)` : '✕ 미보유'}
+                </span>
+                ${matchingInventoryCount > 0 ? `<button class="mega-bag-goto-evo-btn">진화하러 가기 &rarr;</button>` : ''}
+            </div>
+        `;
+
+        const gotoEvoBtn = card.querySelector('.mega-bag-goto-evo-btn');
+        if (gotoEvoBtn) {
+            gotoEvoBtn.addEventListener('click', () => switchMegaTab('evo'));
+        }
+
+        megaBagGrid.appendChild(card);
+    });
+}
+
+// Canvas Animator for Mega Evolution Cards (Prevents Sprite Sheet Glitch & Plays Smooth Animation)
+function animateMegaCardCanvas(canvas, item) {
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+
+    if (item.isMega && item.megaSprite) {
+        const spriteStem = item.megaSprite;
+        const spriteUrl = (typeof getMegaSpriteUrl === 'function')
+            ? getMegaSpriteUrl(spriteStem, item.isShiny)
+            : (item.isShiny ? `asset/pokemon/shiny/${spriteStem}.png` : `asset/pokemon/${spriteStem}.png`);
+
+        // Multi-frame animated mega check (15-mega, 248-mega, 445-mega, 115-mega, 181-mega, 384-mega, 719-mega)
+        if (typeof MEGA_ANIM_ATLAS !== 'undefined' && MEGA_ANIM_ATLAS[spriteStem]) {
+            const atlasData = MEGA_ANIM_ATLAS[spriteStem];
+            const sw = atlasData.s[0];
+            const sh = atlasData.s[1];
+            const frames = atlasData.f;
+            canvas.width = sw;
+            canvas.height = sh;
+
+            const img = new Image();
+            img.onload = () => {
+                let frameIdx = 0;
+                function draw() {
+                    const f = frames[frameIdx];
+                    ctx.clearRect(0, 0, sw, sh);
+                    ctx.drawImage(img, f[0], f[1], f[2], f[3], f[4], f[5], f[2], f[3]);
+                    frameIdx = (frameIdx + 1) % frames.length;
+                }
+                draw();
+                const interval = setInterval(draw, 80);
+                megaCardAnimIntervals.push(interval);
+            };
+            img.onerror = () => {
+                img.src = (typeof getMegaSpriteUrl === 'function') ? getMegaSpriteUrl(spriteStem, false) : `asset/pokemon/${spriteStem}.png`;
+            };
+            img.src = spriteUrl;
+            return;
+        } else {
+            // Single sprite mega form
+            const img = new Image();
+            img.onload = () => {
+                canvas.width = img.width || 64;
+                canvas.height = img.height || 64;
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                ctx.drawImage(img, 0, 0);
+            };
+            img.onerror = () => {
+                img.src = (typeof getMegaSpriteUrl === 'function') ? getMegaSpriteUrl(spriteStem, false) : `asset/pokemon/${spriteStem}.png`;
+            };
+            img.src = spriteUrl;
+            return;
+        }
+    }
+
+    // Pre-mega Base Form Canvas Animation using POKEMON_ATLAS (zero mosaic!)
+    const fname = getBaseFileName(item.pokemon.id);
+    let key = fname;
+    let spriteUrl = `asset/pokemon/${fname}.png`;
+    if (item.isShiny) {
+        if (typeof POKEMON_ATLAS !== 'undefined' && (POKEMON_ATLAS[`s_${fname}`] || POKEMON_ATLAS[`s_${item.pokemon.id}`])) {
+            key = POKEMON_ATLAS[`s_${fname}`] ? `s_${fname}` : `s_${item.pokemon.id}`;
+            const sName = (typeof EXISTING_SHINY !== 'undefined' && EXISTING_SHINY.has(fname)) ? fname : String(item.pokemon.id);
+            spriteUrl = `asset/pokemon/shiny/${sName}.png`;
+        } else {
+            spriteUrl = `asset/pokemon/shiny/${fname}.png`;
+        }
+    } else if (item.gender && item.gender.includes("암컷")) {
+        if (typeof POKEMON_ATLAS !== 'undefined' && (POKEMON_ATLAS[`f_${fname}`] || POKEMON_ATLAS[`f_${item.pokemon.id}`])) {
+            key = POKEMON_ATLAS[`f_${fname}`] ? `f_${fname}` : `f_${item.pokemon.id}`;
+            const fName = (typeof EXISTING_FEMALE !== 'undefined' && EXISTING_FEMALE.has(fname)) ? fname : String(item.pokemon.id);
+            spriteUrl = `asset/pokemon/female/${fName}.png`;
+        }
+    }
+
+    const atlasData = (typeof POKEMON_ATLAS !== 'undefined') ?
+        (POKEMON_ATLAS[key] || POKEMON_ATLAS[fname] || POKEMON_ATLAS[String(item.pokemon.id)]) : null;
+
+    const img = new Image();
+    img.onload = () => {
+        if (atlasData && atlasData.f && atlasData.f.length > 0) {
+            const sw = atlasData.s[0];
+            const sh = atlasData.s[1];
+            const frames = atlasData.f;
+            canvas.width = sw;
+            canvas.height = sh;
+
+            let frameIdx = 0;
+            function draw() {
+                const f = frames[frameIdx];
+                ctx.clearRect(0, 0, sw, sh);
+                ctx.drawImage(img, f[0], f[1], f[2], f[3], f[4], f[5], f[2], f[3]);
+                frameIdx = (frameIdx + 1) % frames.length;
+            }
+            draw();
+            const interval = setInterval(draw, 80);
+            megaCardAnimIntervals.push(interval);
+        } else {
+            canvas.width = 64;
+            canvas.height = 64;
+            ctx.clearRect(0, 0, 64, 64);
+            ctx.drawImage(img, 0, 0, 64, 64, 0, 0, 64, 64);
+        }
+    };
+    img.onerror = () => {
+        if (spriteUrl !== `asset/pokemon/${fname}.png`) {
+            img.src = `asset/pokemon/${fname}.png`;
+        }
+    };
+    img.src = spriteUrl;
+}
+
+// Render Tab 1: Mega Evolution Chamber
+function renderMegaEvolutionChamber() {
+    clearMegaCardAnimations();
+    renderOwnedStonesBar();
+    updateMegaBadge();
+    if (!megaPokemonGrid) return;
+    megaPokemonGrid.innerHTML = '';
+
+    // Filter inventory: ONLY show Pokémon that can mega evolve
+    const candidates = inventory.filter(item => {
+        const stones = (typeof getCompatibleStonesForPokemon === 'function') ? 
+            getCompatibleStonesForPokemon(item.pokemon.id) : [];
+        return stones.length > 0;
+    });
+
+    if (candidates.length === 0) {
+        const emptyEl = document.createElement('div');
+        emptyEl.style.gridColumn = "1 / -1";
+        emptyEl.style.textAlign = "center";
+        emptyEl.style.color = "var(--text-secondary)";
+        emptyEl.style.padding = "50px 0";
+        emptyEl.innerHTML = `
+            <div style="font-size: 2.5rem; margin-bottom: 10px;">🧬</div>
+            <div>보관함에 메가 진화가 가능한 포켓몬이 없습니다.</div>
+            <div style="font-size: 0.8rem; margin-top: 6px; color: #888;">(리자몽, 루카리오, 전룡, 캥카, 라티오스, 뮤츠, 디안시, 레쿠쟈 등을 뽑아보세요!)</div>
+        `;
+        megaPokemonGrid.appendChild(emptyEl);
+        return;
+    }
+
+    candidates.forEach(item => {
+        const stones = getCompatibleStonesForPokemon(item.pokemon.id);
+        const isMega = !!item.isMega;
+        const targetIncome = MEGA_INCOME_BY_TIER[item.tier] || 50;
+
+        const card = document.createElement('div');
+        card.className = `mega-evo-card ${isMega ? 'is-mega' : ''}`;
+
+        // Preview animated canvas
+        const preview = document.createElement('div');
+        preview.className = 'mega-evo-preview';
+
+        const canvas = document.createElement('canvas');
+        canvas.className = 'mega-card-canvas';
+        preview.appendChild(canvas);
+        animateMegaCardCanvas(canvas, item);
+
+        if (isMega) {
+            const dnaTag = document.createElement('span');
+            dnaTag.className = 'mega-dna-tag';
+            dnaTag.textContent = (item.megaName || '').includes('원시') ? 'PRIMAL' : 'MEGA';
+            preview.appendChild(dnaTag);
+        }
+        card.appendChild(preview);
+
+        // Card Info
+        const info = document.createElement('div');
+        info.className = 'mega-card-info';
+
+        const nameEl = document.createElement('div');
+        nameEl.className = 'mega-card-name';
+        nameEl.textContent = `${getInventoryPokemonName(item)} ${item.isShiny ? '⭐' : ''}`;
+        info.appendChild(nameEl);
+
+        const tierEl = document.createElement('div');
+        tierEl.className = 'mega-card-tier';
+        tierEl.style.color = {
+            "일반": "var(--tier-일반)",
+            "준전설": "var(--tier-준전설)",
+            "환상": "var(--tier-환상)",
+            "초전설": "var(--tier-초전설)"
+        }[item.tier] || "#fff";
+        tierEl.textContent = `등급: ${item.tier}`;
+        info.appendChild(tierEl);
+
+        const incomeEl = document.createElement('div');
+        incomeEl.className = 'mega-card-income';
+        incomeEl.textContent = isMega ? `수익: +${item.income}/s (MAX)` : `수익: +${item.income}/s → +${targetIncome}/s`;
+        info.appendChild(incomeEl);
+
+        // Stone Requirements & Actions
+        if (isMega) {
+            const doneReq = document.createElement('div');
+            doneReq.className = 'mega-card-req';
+            doneReq.innerHTML = `<span style="color:#ffd700;">★ 궁극의 힘 각성 완료</span>`;
+            info.appendChild(doneReq);
+            card.appendChild(info);
+
+            const doneBtn = document.createElement('button');
+            doneBtn.className = 'mega-evolve-btn completed';
+            doneBtn.textContent = '✨ 메가 진화 완료';
+            doneBtn.disabled = true;
+            card.appendChild(doneBtn);
+        } else {
+            // Render each compatible stone requirement & evolution button
+            stones.forEach(stone => {
+                const stoneCount = ownedMegaStones[stone.id] || 0;
+                const reqEl = document.createElement('div');
+                reqEl.className = 'mega-card-req';
+                reqEl.innerHTML = `필요: <img src="asset/items/${stone.file}" class="currency-icon-img-sm" alt="${stone.name}"> ${stone.name} <span style="color:${stoneCount > 0 ? '#55ff55' : '#ff4466'}">(보유: ${stoneCount})</span>`;
+                info.appendChild(reqEl);
+            });
+            card.appendChild(info);
+
+            // Evolve button(s)
+            stones.forEach(stone => {
+                const stoneCount = ownedMegaStones[stone.id] || 0;
+                const btn = document.createElement('button');
+                btn.className = 'mega-evolve-btn';
+                if (stones.length > 1) {
+                    btn.textContent = stoneCount > 0 ? `🧬 ${stone.name} 진화!` : `${stone.name} 필요`;
+                } else {
+                    btn.textContent = stoneCount > 0 ? '🧬 메가 진화 실행!' : '메가스톤 필요';
+                }
+                btn.disabled = stoneCount <= 0;
+                if (stoneCount > 0) {
+                    btn.addEventListener('click', () => {
+                        executeMegaEvolution(item, stone);
+                    });
+                }
+                card.appendChild(btn);
+            });
+        }
+
+        megaPokemonGrid.appendChild(card);
+    });
+}
+
+// Perform Mega Evolution on a Pokemon
+function executeMegaEvolution(item, stone) {
+    if (!item || !stone || item.pokemon.id !== stone.pokemonId) return;
+    if ((ownedMegaStones[stone.id] || 0) <= 0) return;
+    if (item.isMega) return;
+
+    // Deduct stone
+    ownedMegaStones[stone.id]--;
+
+    // Mark as Mega Evolution
+    item.isMega = true;
+    item.megaStoneId = stone.id;
+    item.megaSprite = stone.targetSprite;
+    const baseName = item.pokemon.name.replace(/^(메가|원시)\s*/, '').replace(/\s+[XYZ]$/, '');
+
+    if (stone.id === 'blue_orb' || stone.id === 'red_orb') {
+        item.megaName = `원시 ${baseName}`;
+    } else if (stone.name.includes(' X')) {
+        item.megaName = `메가 ${baseName} X`;
+    } else if (stone.name.includes(' Y')) {
+        item.megaName = `메가 ${baseName} Y`;
+    } else if (stone.name.includes(' Z')) {
+        item.megaName = `메가 ${baseName} Z`;
+    } else {
+        item.megaName = `메가 ${baseName}`;
+    }
+
+    // Apply Tier Mega Income Specification:
+    // 일반: 50, 준전설: 250, 환상: 500, 초전설: 1000
+    item.income = MEGA_INCOME_BY_TIER[item.tier] || 50;
+
+    // Trigger visual celebration
+    triggerTierCinematicEffects(item.tier === "일반" ? "준전설" : item.tier);
+
+    // Sync Workspace if this Pokemon is working
+    if (item.isWorking) {
+        workspaceSlots.forEach((slotItem, idx) => {
+            if (slotItem && slotItem.uid === item.uid) {
+                workspaceSlots[idx] = item;
+            }
+        });
+        updateWorkspaceUI();
+    }
+
+    // Refresh UI
+    updateInventoryUI();
+    renderMegaEvolutionChamber();
+    updateMegaBadge();
+}
+
+// Render Tab 2: Mega Stone Shop (3 Random Stones Every 5 Minutes)
+function renderMegaShop() {
+    if (megaShopCoinsVal) megaShopCoinsVal.textContent = pokeCoins.toLocaleString();
+    if (!megaShopGrid) return;
+    megaShopGrid.innerHTML = '';
+
+    if (megaShopStock.length === 0) {
+        rotateMegaShopStock();
+    }
+
+    megaShopStock.forEach(stone => {
+        const owned = ownedMegaStones[stone.id] || 0;
+        const canAfford = pokeCoins >= stone.price;
+
+        const card = document.createElement('div');
+        card.className = 'mega-shop-card';
+
+        card.innerHTML = `
+            <div class="mega-shop-icon-box">
+                <img src="asset/items/${stone.file}" class="mega-stone-shop-img" alt="${stone.name}">
+            </div>
+            <div class="mega-shop-title">${stone.name}</div>
+            <div class="mega-shop-desc">${stone.description}</div>
+            <div class="mega-shop-compat">대상: <strong>${stone.pokemonName}</strong> (${stone.tier})</div>
+            <div class="mega-shop-price">
+                <img src="asset/items/pb_gold.png" class="currency-icon-img-sm" alt="Pokécoins">
+                ${stone.price.toLocaleString()} Pokécoins
+            </div>
+            <div class="mega-shop-owned-count">현재 보유: <strong>${owned}개</strong></div>
+        `;
+
+        const buyBtn = document.createElement('button');
+        buyBtn.className = 'mega-buy-btn';
+        buyBtn.textContent = canAfford ? '구매하기' : '코인 부족';
+        buyBtn.disabled = !canAfford;
+
+        buyBtn.addEventListener('click', (e) => {
+            if (e) e._sfxPlayed = true;
+            if (pokeCoins >= stone.price) {
+                pokeCoins -= stone.price;
+                aShards = pokeCoins;
+                if (pokeCoinsDisplay) pokeCoinsDisplay.textContent = pokeCoins.toLocaleString();
+                if (megaShopCoinsVal) megaShopCoinsVal.textContent = pokeCoins.toLocaleString();
+
+                ownedMegaStones[stone.id] = (ownedMegaStones[stone.id] || 0) + 1;
+                if (typeof playSfx === 'function') playSfx('buy');
+                renderMegaShop();
+                renderOwnedStonesBar();
+                updateMegaBadge();
+            }
+        });
+
+        card.appendChild(buyBtn);
+        megaShopGrid.appendChild(card);
+    });
+}
+
+// Hook into inventory change
+const _origUpdateInventoryUI = updateInventoryUI;
+updateInventoryUI = function() {
+    _origUpdateInventoryUI();
+    updateMegaBadge();
+};
+
+// Initialize Mega Shop System (5-Minute Rotation)
+initMegaShopSystem();
+
+// --- Initialize ---
+if (pokeCoinsDisplay) pokeCoinsDisplay.textContent = pokeCoins.toLocaleString();
+initPokedexFilters();
+updatePokedexStats();
+updateWorkspaceUI();
+updateInventoryUI();
+
+const urlParams = new URLSearchParams(window.location.search);
+const initialArenaId = urlParams.get('arena');
+const initialIndex = initialArenaId ? ARENA_LIST.findIndex(a => a.id === initialArenaId) : 0;
+updateArena(initialIndex !== -1 ? initialIndex : 0);
+startArenaTimer();
+
+if (urlParams.get('settings')) {
+    settingsPanel.classList.add('active');
+    if (typeof bgmVolume !== 'undefined') {
+        const bgmSlider = document.getElementById('bgm-volume-slider');
+        const bgmVal = document.getElementById('bgm-volume-value');
+        if (bgmSlider) { bgmSlider.value = Math.round(bgmVolume * 100); updateSliderGradient(bgmSlider); }
+        if (bgmVal) bgmVal.textContent = Math.round(bgmVolume * 100) + '%';
+    }
+    if (typeof sfxVolume !== 'undefined') {
+        const sfxSlider = document.getElementById('sfx-volume-slider');
+        const sfxVal = document.getElementById('sfx-volume-value');
+        if (sfxSlider) { sfxSlider.value = Math.round(sfxVolume * 100); updateSliderGradient(sfxSlider); }
+        if (sfxVal) sfxVal.textContent = Math.round(sfxVolume * 100) + '%';
+    }
+}
+
+if (urlParams.get('mega')) {
+    // Add sample Charizard, Lucario, Rayquaza, Kangaskhan, Ampharos, Diancie for testing
+    const charizard = POKEMON_DB.find(p => p.id === 6);
+    const lucario = POKEMON_DB.find(p => p.id === 448);
+    const rayquaza = POKEMON_DB.find(p => p.id === 384);
+    const kangaskhan = POKEMON_DB.find(p => p.id === 115);
+    const ampharos = POKEMON_DB.find(p => p.id === 181);
+    const diancie = POKEMON_DB.find(p => p.id === 719);
+
+    if (charizard) {
+        inventory.push({
+            uid: 'test_6',
+            pokemon: JSON.parse(JSON.stringify(charizard)),
+            ball: BALL_LIST[0],
+            type: charizard.types[0],
+            tier: charizard.tier,
+            isShiny: false,
+            gender: '수컷 ♂',
+            income: charizard.income || 1,
+            isWorking: false
+        });
+    }
+    if (lucario) {
+        inventory.push({
+            uid: 'test_448',
+            pokemon: JSON.parse(JSON.stringify(lucario)),
+            ball: BALL_LIST[0],
+            type: lucario.types[0],
+            tier: lucario.tier,
+            isShiny: true,
+            gender: '수컷 ♂',
+            income: lucario.income || 1,
+            isWorking: false
+        });
+    }
+    if (kangaskhan) {
+        inventory.push({
+            uid: 'test_115',
+            pokemon: JSON.parse(JSON.stringify(kangaskhan)),
+            ball: BALL_LIST[0],
+            type: kangaskhan.types[0],
+            tier: kangaskhan.tier,
+            isShiny: false,
+            gender: '암컷 ♀',
+            income: kangaskhan.income || 1,
+            isWorking: false
+        });
+    }
+    if (ampharos) {
+        inventory.push({
+            uid: 'test_181',
+            pokemon: JSON.parse(JSON.stringify(ampharos)),
+            ball: BALL_LIST[0],
+            type: ampharos.types[0],
+            tier: ampharos.tier,
+            isShiny: true,
+            gender: '암컷 ♀',
+            income: ampharos.income || 1,
+            isWorking: false
+        });
+    }
+    if (diancie) {
+        inventory.push({
+            uid: 'test_719',
+            pokemon: JSON.parse(JSON.stringify(diancie)),
+            ball: BALL_LIST[3],
+            type: diancie.types[0],
+            tier: diancie.tier,
+            isShiny: false,
+            gender: '무성',
+            income: diancie.income || 100,
+            isWorking: false
+        });
+    }
+    if (rayquaza) {
+        inventory.push({
+            uid: 'test_384',
+            pokemon: JSON.parse(JSON.stringify(rayquaza)),
+            ball: BALL_LIST[3],
+            type: rayquaza.types[0],
+            tier: rayquaza.tier,
+            isShiny: false,
+            gender: '무성',
+            income: rayquaza.income || 200,
+            isWorking: false
+        });
+    }
+
+    // Give test Pokécoins & stones
+    pokeCoins = 250000;
+    aShards = 250000;
+    if (pokeCoinsDisplay) pokeCoinsDisplay.textContent = pokeCoins.toLocaleString();
+    ownedMegaStones['charizardite_x'] = 1;
+    ownedMegaStones['kangaskhanite'] = 1;
+    ownedMegaStones['ampharosite'] = 1;
+
+    updateInventoryUI();
+    openMegaModal(urlParams.get('mega') === 'shop' ? 'shop' : 'evo');
+
+    if (urlParams.get('autoEvolve')) {
+        setTimeout(() => {
+            const btn = document.querySelector('.mega-evolve-btn:not(:disabled)');
+            if (btn) btn.click();
+        }, 150);
+    }
+}
+
+if (urlParams.get('testTier')) {
+    const tier = urlParams.get('testTier');
+    setTimeout(() => {
+        const p = POKEMON_DB.find(poke => poke.tier === tier) || POKEMON_DB[0];
+        triggerReveal({
+            ball: BALL_LIST[3],
+            type: p.types[0],
+            tier: tier,
+            pokemon: JSON.parse(JSON.stringify(p)),
+            gender: "수컷 ♂",
+            isShiny: false
+        });
+    }, 100);
+}
+
+if (urlParams.get('roll')) {
+    setTimeout(roll, 50);
+}
