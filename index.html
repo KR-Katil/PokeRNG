@@ -40,15 +40,19 @@
     <nav class="side-menu">
         <button class="side-menu-btn inventory-btn" id="inventory-btn">
             <span class="side-icon">🎒</span>
-            <span class="side-label">보관함</span>
+            <span class="side-label">포켓몬박스</span>
         </button>
         <button class="side-menu-btn collection-btn" id="collection-btn">
             <span class="side-icon">📖</span>
             <span class="side-label">도감</span>
         </button>
         <button class="side-menu-btn workspace-btn" id="workspace-btn">
-            <span class="side-icon">🏠</span>
-            <span class="side-label">작업실</span>
+            <span class="side-icon">🏟️</span>
+            <span class="side-label">체육관</span>
+        </button>
+        <button class="side-menu-btn research-btn" id="research-btn">
+            <span class="side-icon">🧪</span>
+            <span class="side-label">연구소</span>
         </button>
         <button class="side-menu-btn settings-btn" id="settings-btn">
             <span class="side-icon">⚙️</span>
@@ -149,12 +153,22 @@
 
     <!-- ==================== OVERLAY PANELS ==================== -->
 
-    <!-- Inventory (보관함) Panel -->
+    <!-- Pokémon Box Panel -->
     <div id="inventory-panel" class="overlay-panel">
         <div class="panel-content">
             <div class="panel-header">
-                <h2>보관함</h2>
+                <h2>포켓몬박스</h2>
                 <button class="close-panel">&times;</button>
+            </div>
+            <div class="inventory-sort-toolbar">
+                <label for="inventory-sort-select">정렬</label>
+                <select id="inventory-sort-select" class="inventory-sort-select">
+                    <option value="newest">획득 순서 (최신순)</option>
+                    <option value="oldest">획득 순서 (오래된순)</option>
+                    <option value="dex-asc">도감 순서 (1 ~ 1025)</option>
+                    <option value="dex-desc">도감 순서 (1025 ~ 1)</option>
+                    <option value="income">최대 수익</option>
+                </select>
             </div>
             <div class="inventory-grid" id="inventory-grid">
                 <!-- 동적 생성 -->
@@ -201,11 +215,11 @@
         </div>
     </div>
 
-    <!-- Workspace (작업실) Panel -->
+    <!-- Gym Panel -->
     <div id="workspace-panel" class="overlay-panel">
         <div class="panel-content">
             <div class="panel-header">
-                <h2>작업실</h2>
+                <h2>체육관</h2>
                 <button class="close-panel">&times;</button>
             </div>
             <div class="workspace-content">
@@ -215,14 +229,14 @@
                         <span class="workspace-stat-value" id="workspace-income-val">+0 / sec</span>
                     </div>
                     <div class="workspace-stat-box">
-                        <span class="workspace-stat-label">WORKERS</span>
+                        <span class="workspace-stat-label">GYM MEMBERS</span>
                         <span class="workspace-stat-value" id="workspace-workers-val">0 / 5</span>
                     </div>
                 </div>
                 <div class="workspace-grid" id="workspace-grid">
                     <div class="workspace-card" data-ws-slot="0">
                         <div class="ws-slot-preview" id="ws-preview-0">
-                            <span class="ws-slot-icon">🏠</span>
+                        <span class="ws-slot-icon">🏟️</span>
                         </div>
                         <div class="ws-slot-info">
                             <span class="ws-slot-name" id="ws-name-0">EMPTY</span>
@@ -232,7 +246,7 @@
                     </div>
                     <div class="workspace-card" data-ws-slot="1">
                         <div class="ws-slot-preview" id="ws-preview-1">
-                            <span class="ws-slot-icon">🏠</span>
+                        <span class="ws-slot-icon">🏟️</span>
                         </div>
                         <div class="ws-slot-info">
                             <span class="ws-slot-name" id="ws-name-1">EMPTY</span>
@@ -242,7 +256,7 @@
                     </div>
                     <div class="workspace-card" data-ws-slot="2">
                         <div class="ws-slot-preview" id="ws-preview-2">
-                            <span class="ws-slot-icon">🏠</span>
+                        <span class="ws-slot-icon">🏟️</span>
                         </div>
                         <div class="ws-slot-info">
                             <span class="ws-slot-name" id="ws-name-2">EMPTY</span>
@@ -252,7 +266,7 @@
                     </div>
                     <div class="workspace-card" data-ws-slot="3">
                         <div class="ws-slot-preview" id="ws-preview-3">
-                            <span class="ws-slot-icon">🏠</span>
+                        <span class="ws-slot-icon">🏟️</span>
                         </div>
                         <div class="ws-slot-info">
                             <span class="ws-slot-name" id="ws-name-3">EMPTY</span>
@@ -262,7 +276,7 @@
                     </div>
                     <div class="workspace-card" data-ws-slot="4">
                         <div class="ws-slot-preview" id="ws-preview-4">
-                            <span class="ws-slot-icon">🏠</span>
+                        <span class="ws-slot-icon">🏟️</span>
                         </div>
                         <div class="ws-slot-info">
                             <span class="ws-slot-name" id="ws-name-4">EMPTY</span>
@@ -281,6 +295,16 @@
             <div class="panel-header">
                 <h2>포켓몬 배치 선택</h2>
                 <button class="close-panel" id="close-ws-modal">&times;</button>
+            </div>
+            <div class="inventory-sort-toolbar">
+                <label for="gym-sort-select">정렬</label>
+                <select id="gym-sort-select" class="inventory-sort-select">
+                    <option value="newest">획득 순서 (최신순)</option>
+                    <option value="oldest">획득 순서 (오래된순)</option>
+                    <option value="dex-asc">도감 순서 (1 ~ 1025)</option>
+                    <option value="dex-desc">도감 순서 (1025 ~ 1)</option>
+                    <option value="income">최대 수익</option>
+                </select>
             </div>
             <div class="inventory-grid" id="ws-select-grid">
                 <!-- 동적 생성 -->
@@ -330,6 +354,36 @@
         </div>
     </div>
 
+    <!-- Research Lab -->
+    <div id="research-panel" class="overlay-panel">
+        <div class="panel-content research-panel-content">
+            <div class="panel-header research-panel-header">
+                <div class="research-title-wrap">
+                    <div>
+                        <h2 id="research-panel-title">🧪 연구소</h2>
+                        <p id="research-panel-subtitle">특수한 도구로 포켓몬의 힘과 모습을 바꿉니다.</p>
+                    </div>
+                </div>
+                <button class="close-panel" id="close-research-panel">&times;</button>
+            </div>
+            <div id="research-menu-view" class="research-menu-grid"></div>
+            <div id="research-operation-view" class="research-operation-view" hidden>
+                <div class="research-operation-window">
+                    <div class="research-operation-header">
+                        <button id="research-back-btn" class="research-back-btn visible" type="button" aria-label="메뉴로 돌아가기">←</button>
+                        <div>
+                            <h3 id="research-operation-title">연구 항목</h3>
+                            <p id="research-operation-subtitle"></p>
+                        </div>
+                        <button class="close-panel" id="close-research-operation" aria-label="연구소 닫기">&times;</button>
+                    </div>
+                    <div id="research-status" class="research-status" role="status" aria-live="polite"></div>
+                    <div id="research-options" class="research-options-grid"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- Inventory Detail Modal -->
     <div id="inventory-detail-modal" class="overlay-panel">
         <div class="panel-content" style="max-width: 450px;">
@@ -356,6 +410,36 @@
         </div>
     </div>
 
+    <!-- Force next roll by Pokédex number -->
+    <div id="forced-pokemon-modal" class="overlay-panel">
+        <div class="panel-content forced-pokemon-content">
+            <div class="panel-header">
+                <h2>다음 뽑기 포켓몬 지정</h2>
+                <button class="close-panel" id="close-forced-pokemon">&times;</button>
+            </div>
+            <p class="forced-pokemon-description">도감번호와 성별, 폼을 지정하면 다음 뽑기에 적용됩니다.</p>
+            <form id="forced-pokemon-form" class="forced-pokemon-form">
+                <label for="forced-pokemon-id">도감번호</label>
+                <input id="forced-pokemon-id" type="number" min="1" max="1025" step="1" placeholder="예: 25" autocomplete="off" required>
+                <label for="forced-pokemon-gender">성별</label>
+                <select id="forced-pokemon-gender">
+                    <option value="random">랜덤</option>
+                    <option value="male">수컷</option>
+                    <option value="female">암컷</option>
+                </select>
+                <label for="forced-pokemon-form-select">폼</label>
+                <select id="forced-pokemon-form-select">
+                    <option value="">기본폼</option>
+                </select>
+                <div id="forced-pokemon-status" class="forced-pokemon-status" role="status" aria-live="polite"></div>
+                <div class="forced-pokemon-actions">
+                    <button id="cancel-forced-pokemon" type="button" class="inv-action-btn cancel">취소</button>
+                    <button type="submit" class="inv-action-btn">다음 뽑기에 지정</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <!-- Mega Evolution & Mega Stone Shop Modal -->
     <div id="mega-modal" class="overlay-panel">
         <div class="panel-content mega-panel-content" style="max-width: 820px;">
@@ -376,7 +460,7 @@
             <div class="mega-tab-content active" id="mega-tab-evo">
                 <div class="mega-summary-banner">
                     <div class="mega-summary-desc">
-                        보관함의 포켓몬 중 <strong>메가 진화가 가능한 개체</strong>만 표시됩니다.
+                        포켓몬박스의 포켓몬 중 <strong>메가 진화가 가능한 개체</strong>만 표시됩니다.
                         상점에서 해당 <strong>메가스톤</strong>을 보유하고 있으면 진화시킬 수 있습니다!
                     </div>
                     <div class="mega-stones-summary-box">
@@ -430,7 +514,9 @@
 
     <!-- Scripts -->
     <script src="pokemon-data.js"></script>
+    <script src="pokemon-income-data.js"></script>
     <script src="pokemon-atlas.js"></script>
+    <script src="pokemon-form-data.js"></script>
     <script src="mega-data.js"></script>
     <script src="bgm.js"></script>
     <script src="script.js"></script>
