@@ -49,7 +49,9 @@ const topSignupBtn = document.getElementById("top-signup-btn");
 const authUserNameEl = document.getElementById("auth-user-name");
 const authUserChipEl = document.getElementById("auth-user-chip");
 const cloudSyncDot = document.getElementById("cloud-sync-dot");
+const cloudSaveStatusEl = document.getElementById("cloud-save-status");
 const topCloudSaveBtn = document.getElementById("top-cloud-save-btn");
+const topCloudSaveBtnText = document.getElementById("top-cloud-save-btn-text");
 const topCloudLoadBtn = document.getElementById("top-cloud-load-btn");
 const topLogoutBtn = document.getElementById("top-logout-btn");
 
@@ -99,7 +101,8 @@ let cloudSyncReady = false;
 let hasUnsavedChanges = false;
 let autoSaveTimer = null;
 let lastSavedTimestamp = 0;
-let lastSavedCoinsSnapshot = null;
+let lastSuccessfulSaveAt = 0;
+let lastSavedStateFingerprint = null;
 let isSyncBusy = false;
 let isAuthBusy = false;
 let pendingExplicitLoginAction = false;
@@ -155,6 +158,49 @@ function setSyncIndicator(state, tooltip) {
     if (authUserChipEl && tooltip) {
         authUserChipEl.title = tooltip;
     }
+    if (cloudSaveStatusEl) {
+        const statusText = state === "syncing"
+            ? (tooltip?.includes("불러오기") || tooltip?.includes("확인 중") ? "불러오는 중…" : "저장 중…")
+            : state === "error"
+                ? tooltip?.includes("선택 대기")
+                    ? "데이터 선택 필요"
+                    : tooltip?.includes("불러오기")
+                        ? "불러오기 실패"
+                        : "저장 오류"
+                : tooltip?.startsWith("저장 완료") || tooltip?.startsWith("동기화 완료")
+                    ? "저장 완료"
+                    : tooltip?.startsWith("불러오기 완료")
+                        ? "불러오기 완료"
+                        : tooltip?.includes("데이터 없음")
+                            ? "저장 데이터 없음"
+                            : tooltip?.includes("선택 대기")
+                                ? "데이터 선택 필요"
+                                : "저장 대기";
+        cloudSaveStatusEl.textContent = statusText;
+        cloudSaveStatusEl.classList.toggle("error", state === "error");
+        cloudSaveStatusEl.classList.toggle("syncing", state === "syncing");
+        if (topCloudSaveBtnText) {
+            topCloudSaveBtnText.textContent = state === "syncing"
+                ? (statusText.startsWith("불러오기") ? "📥 불러오는 중" : "💾 저장 중")
+                : state === "error"
+                    ? "⚠ 저장 실패"
+                    : statusText === "저장 완료"
+                        ? "✅ 저장 완료"
+                        : statusText === "불러오기 완료"
+                            ? "✅ 저장 완료"
+                            : "💾 지금 저장";
+        }
+    }
+}
+
+const AUTO_SAVE_INTERVAL_MS = 90 * 1000;
+const AUTO_SAVE_DEBOUNCE_MS = 5000;
+
+function getSaveFingerprint(payload = null) {
+    if (typeof window.exportGameSaveData !== "function") return null;
+    const data = payload || window.exportGameSaveData();
+    const { clientSavedAt, ...gameState } = data;
+    return JSON.stringify(gameState);
 }
 
 function setSyncButtonsDisabled(disabled) {
@@ -330,6 +376,7 @@ async function saveToCloud(showSuccessToast = true, customMessage = null) {
     if (isSyncBusy) return false;
 
     const payload = window.exportGameSaveData();
+    const savedFingerprint = getSaveFingerprint(payload);
     const estimatedBytes = new Blob([JSON.stringify(payload)]).size;
     if (estimatedBytes > 1000000) {
         setSyncIndicator("error", "저장 크기 초과");
@@ -338,6 +385,10 @@ async function saveToCloud(showSuccessToast = true, customMessage = null) {
     }
 
     isSyncBusy = true;
+    if (autoSaveTimer) {
+        clearTimeout(autoSaveTimer);
+        autoSaveTimer = null;
+    }
     setSyncButtonsDisabled(true);
     setSyncIndicator("syncing", "클라우드에 저장 중...");
 
@@ -350,16 +401,18 @@ async function saveToCloud(showSuccessToast = true, customMessage = null) {
             updatedAt: serverTimestamp()
         });
 
-        hasUnsavedChanges = false;
         lastSavedTimestamp = payload.clientSavedAt || Date.now();
-        lastSavedCoinsSnapshot = payload.pokeCoins;
-        setSyncIndicator("ok", `동기화 완료 (${formatSavedTime(lastSavedTimestamp)})`);
+        lastSuccessfulSaveAt = Date.now();
+        lastSavedStateFingerprint = savedFingerprint;
+        hasUnsavedChanges = getSaveFingerprint() !== savedFingerprint;
+        setSyncIndicator("ok", `저장 완료 (${formatSavedTime(lastSavedTimestamp)})`);
         updateAuthUI();
 
         if (showSuccessToast) {
             playActionSfx("buy");
             showToast(customMessage || "💾 클라우드에 저장되었습니다!");
         }
+        if (hasUnsavedChanges) scheduleAutoSave(false);
         return true;
     } catch (error) {
         console.error("Cloud save failed:", error);
@@ -369,6 +422,9 @@ async function saveToCloud(showSuccessToast = true, customMessage = null) {
     } finally {
         isSyncBusy = false;
         setSyncButtonsDisabled(false);
+        if (hasUnsavedChanges && currentUser && cloudSyncReady && !autoSaveTimer) {
+            scheduleAutoSave(false);
+        }
     }
 }
 
@@ -395,7 +451,8 @@ async function loadFromCloud(showSuccessToast = true) {
         cloudSyncReady = true;
         hasUnsavedChanges = false;
         lastSavedTimestamp = cloudData.clientSavedAt || Date.now();
-        lastSavedCoinsSnapshot = cloudData.pokeCoins ?? null;
+        lastSuccessfulSaveAt = Date.now();
+        lastSavedStateFingerprint = getSaveFingerprint();
         setSyncIndicator("ok", `불러오기 완료 (${formatSavedTime(lastSavedTimestamp)})`);
         updateAuthUI();
 
@@ -419,7 +476,11 @@ function scheduleAutoSave(immediate = false) {
     if (!currentUser || !cloudSyncReady) return;
     hasUnsavedChanges = true;
     if (autoSaveTimer) clearTimeout(autoSaveTimer);
-    const delay = immediate ? 600 : 3500;
+    const debounceDelay = immediate ? 1000 : AUTO_SAVE_DEBOUNCE_MS;
+    const nextAllowedSaveAt = lastSuccessfulSaveAt
+        ? lastSuccessfulSaveAt + AUTO_SAVE_INTERVAL_MS
+        : Date.now() + debounceDelay;
+    const delay = Math.max(debounceDelay, nextAllowedSaveAt - Date.now());
     autoSaveTimer = setTimeout(() => {
         autoSaveTimer = null;
         if (currentUser && cloudSyncReady && hasUnsavedChanges) {
@@ -430,20 +491,22 @@ function scheduleAutoSave(immediate = false) {
 
 window.onGameStateChanged = scheduleAutoSave;
 
-// Periodic background sync every 45 seconds (persists passive coin income & pending edits)
+// Periodically compare the complete save payload, including passive income and timers.
 setInterval(() => {
     if (!currentUser || !cloudSyncReady || isSyncBusy) return;
     if (typeof window.exportGameSaveData !== "function") return;
-    const currentSnapshot = window.exportGameSaveData();
-    const coinsChanged = lastSavedCoinsSnapshot === null || currentSnapshot.pokeCoins !== lastSavedCoinsSnapshot;
-    if (hasUnsavedChanges || coinsChanged) {
-        saveToCloud(false);
+    if (getSaveFingerprint() !== lastSavedStateFingerprint) {
+        hasUnsavedChanges = true;
+        scheduleAutoSave(false);
     }
-}, 45000);
+}, AUTO_SAVE_INTERVAL_MS);
 
 document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden" && currentUser && cloudSyncReady && hasUnsavedChanges && !isSyncBusy) {
-        saveToCloud(false);
+    if (document.visibilityState === "hidden" && currentUser && cloudSyncReady && !isSyncBusy) {
+        if (getSaveFingerprint() !== lastSavedStateFingerprint) {
+            hasUnsavedChanges = true;
+            saveToCloud(false);
+        }
     }
 });
 
@@ -521,10 +584,18 @@ async function handleEmailAuthSubmit(e) {
 
 async function handleLogout() {
     if (!currentUser || isSyncBusy) return;
+    if (pendingCloudData) {
+        showToast("현재 진행과 클라우드 데이터 중 하나를 먼저 선택해 주세요.", true);
+        return;
+    }
     setSyncButtonsDisabled(true);
     try {
         if (cloudSyncReady) {
-            await saveToCloud(false);
+            const saved = await saveToCloud(false);
+            if (!saved) {
+                showToast("저장에 실패해 로그아웃을 취소했습니다. 연결을 확인한 뒤 다시 시도해 주세요.", true);
+                return;
+            }
         }
         if (autoSaveTimer) {
             clearTimeout(autoSaveTimer);
@@ -533,7 +604,8 @@ async function handleLogout() {
         cloudSyncReady = false;
         hasUnsavedChanges = false;
         lastSavedTimestamp = 0;
-        lastSavedCoinsSnapshot = null;
+        lastSuccessfulSaveAt = 0;
+        lastSavedStateFingerprint = null;
         pendingCloudData = null;
         await signOut(auth);
         if (typeof window.resetGameStateToDefault === "function") {
@@ -589,7 +661,8 @@ onAuthStateChanged(auth, async (user) => {
             cloudSyncReady = true;
             hasUnsavedChanges = false;
             lastSavedTimestamp = cloudData.clientSavedAt || Date.now();
-            lastSavedCoinsSnapshot = cloudData.pokeCoins ?? null;
+            lastSuccessfulSaveAt = Date.now();
+            lastSavedStateFingerprint = getSaveFingerprint();
             setSyncIndicator("ok", `동기화 완료 (${formatSavedTime(lastSavedTimestamp)})`);
             updateAuthUI();
             showToast(`☁️ ${getUserDisplayLabel(user)}님의 저장 데이터를 불러왔습니다!`);
@@ -708,7 +781,8 @@ if (conflictUseCloudBtn) {
             cloudSyncReady = true;
             hasUnsavedChanges = false;
             lastSavedTimestamp = pendingCloudData.clientSavedAt || Date.now();
-            lastSavedCoinsSnapshot = pendingCloudData.pokeCoins ?? null;
+            lastSuccessfulSaveAt = Date.now();
+            lastSavedStateFingerprint = getSaveFingerprint();
             pendingCloudData = null;
             setSyncIndicator("ok", `불러오기 완료 (${formatSavedTime(lastSavedTimestamp)})`);
             updateAuthUI();

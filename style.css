@@ -2404,6 +2404,16 @@ body {
     box-shadow: 0 0 8px rgba(255, 85, 102, 0.8);
 }
 
+.cloud-save-status {
+    color: #4ef09a;
+    font-size: 0.7rem;
+    font-weight: 800;
+    white-space: nowrap;
+}
+
+.cloud-save-status.syncing { color: #ffcc00; }
+.cloud-save-status.error { color: #ff7785; }
+
 @keyframes cloud-dot-pulse {
     from { opacity: 0.4; transform: scale(0.85); }
     to { opacity: 1; transform: scale(1.15); }
@@ -2855,6 +2865,9 @@ body {
         font-size: 0.72rem;
     }
     .auth-user-chip {
+        display: none;
+    }
+    .cloud-save-status {
         display: none;
     }
     .conflict-compare-grid {
