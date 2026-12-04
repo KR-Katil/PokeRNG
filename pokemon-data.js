@@ -11,13 +11,14 @@ const TYPE_COLORS = {
     "악": "#705848", "강철": "#B8B8D0", "페어리": "#EE99AC"
 };
 
-const TIER_LIST = ["일반", "환상", "준전설", "초전설"];
+const TIER_LIST = ["일반", "준전설", "패러독스", "초전설", "환상"];
 
 const TIER_RATES = {
-    "일반": 0.9647,
-    "환상": 0.01365,
-    "준전설": 0.01365,
-    "초전설": 0.0039
+    "일반": 0.99865,
+    "환상": 0.00001,
+    "준전설": 0.0004,
+    "패러독스": 0.00079,
+    "초전설": 0.00015
 };
 
 const BALL_LIST = [
@@ -8735,7 +8736,7 @@ const POKEMON_DB = [
       "불꽃"
     ],
     "tier": "일반",
-    "gender": "both",
+    "gender": "female",
     "gen": 7,
     "income": 1
   },
@@ -11336,7 +11337,7 @@ const POKEMON_DB = [
       "땅",
       "격투"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11348,7 +11349,7 @@ const POKEMON_DB = [
       "페어리",
       "에스퍼"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11360,7 +11361,7 @@ const POKEMON_DB = [
       "풀",
       "악"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11372,7 +11373,7 @@ const POKEMON_DB = [
       "고스트",
       "페어리"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11384,7 +11385,7 @@ const POKEMON_DB = [
       "벌레",
       "격투"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11396,7 +11397,7 @@ const POKEMON_DB = [
       "전기",
       "땅"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11408,7 +11409,7 @@ const POKEMON_DB = [
       "땅",
       "강철"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11420,7 +11421,7 @@ const POKEMON_DB = [
       "얼음",
       "물"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11432,7 +11433,7 @@ const POKEMON_DB = [
       "격투",
       "전기"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11444,7 +11445,7 @@ const POKEMON_DB = [
       "악",
       "비행"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11456,7 +11457,7 @@ const POKEMON_DB = [
       "불꽃",
       "독"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11468,7 +11469,7 @@ const POKEMON_DB = [
       "바위",
       "전기"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11587,7 +11588,7 @@ const POKEMON_DB = [
       "드래곤",
       "악"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11599,7 +11600,7 @@ const POKEMON_DB = [
       "페어리",
       "격투"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11635,7 +11636,7 @@ const POKEMON_DB = [
       "물",
       "드래곤"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11647,7 +11648,7 @@ const POKEMON_DB = [
       "풀",
       "에스퍼"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11766,7 +11767,7 @@ const POKEMON_DB = [
       "불꽃",
       "드래곤"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11778,7 +11779,7 @@ const POKEMON_DB = [
       "전기",
       "드래곤"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11790,7 +11791,7 @@ const POKEMON_DB = [
       "바위",
       "에스퍼"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11802,7 +11803,7 @@ const POKEMON_DB = [
       "강철",
       "에스퍼"
     ],
-    "tier": "준전설",
+    "tier": "패러독스",
     "gender": "genderless",
     "gen": 9,
     "income": 15
@@ -11838,15 +11839,7 @@ POKEMON_DB.forEach(p => {
     POKEMON_BY_ID[p.id] = p;
 });
 
-// Filter helper: find matching pokemon for [Type] + [Tier]
-function getPokemonByTypeAndTier(type, tier) {
-    const matched = POKEMON_DB.filter(p => p.types.includes(type) && p.tier === tier);
-    if (matched.length > 0) return matched;
-    
-    // Fallback: If no Pokemon matches both type and tier (e.g. rare type/tier combinations)
-    // fallback to any pokemon of that tier, or any pokemon of that type
-    const fallbackTier = POKEMON_DB.filter(p => p.tier === tier);
-    if (fallbackTier.length > 0) return fallbackTier;
-    
-    return POKEMON_DB.filter(p => p.types.includes(type));
+// Filter helper: find all Pokemon in the selected tier.
+function getPokemonByTier(tier) {
+    return POKEMON_DB.filter(p => p.tier === tier);
 }

@@ -217,6 +217,96 @@ function getInventoryPokemonName(item) {
     return item.researchName || item.megaName || item.formName || item.pokemon.name;
 }
 
+const POKEMON_TYPE_SPRITE_KEY_BY_NAME = {
+    '노말': 'normal', '불꽃': 'fire', '물': 'water', '풀': 'grass', '전기': 'electric',
+    '얼음': 'ice', '격투': 'fighting', '독': 'poison', '땅': 'ground', '비행': 'flying',
+    '에스퍼': 'psychic', '벌레': 'bug', '바위': 'rock', '고스트': 'ghost',
+    '드래곤': 'dragon', '악': 'dark', '강철': 'steel', '페어리': 'fairy'
+};
+
+const POKEMON_FORM_TYPES_BY_SPRITE = {
+    '2019': ['악', '노말'], '2020': ['악', '노말'], '2026': ['전기', '에스퍼'],
+    '2027': ['얼음', '강철'], '2028': ['얼음', '강철'], '2037': ['얼음'],
+    '2038': ['얼음', '페어리'], '2050': ['땅', '강철'], '2051': ['땅', '강철'],
+    '2052': ['악'], '2053': ['악'], '2074': ['바위', '전기'], '2075': ['바위', '전기'],
+    '2076': ['바위', '전기'], '2088': ['독', '악'], '2089': ['독', '악'],
+    '2103': ['풀', '드래곤'], '2105': ['불꽃', '고스트'],
+    '351-rainy': ['물'], '351-snowy': ['얼음'], '351-sunny': ['불꽃'],
+    '4052': ['강철'], '4077': ['에스퍼'], '4078': ['에스퍼', '페어리'],
+    '4079': ['에스퍼'], '4080': ['독', '에스퍼'], '4083': ['격투'],
+    '4110': ['독', '페어리'], '4122': ['얼음', '에스퍼'], '4144': ['에스퍼', '비행'],
+    '4145': ['격투', '비행'], '4146': ['악', '비행'], '4199': ['독', '에스퍼'],
+    '4222': ['고스트'], '4263': ['악', '노말'], '4264': ['악', '노말'],
+    '4554': ['얼음'], '4555': ['얼음'], '4555-zen': ['얼음', '불꽃'],
+    '4562': ['땅', '고스트'], '4618': ['땅', '강철'],
+    '6058': ['불꽃', '바위'], '6059': ['불꽃', '바위'], '6100': ['전기', '풀'],
+    '6101': ['전기', '풀'], '6157': ['불꽃', '고스트'], '6211': ['악', '독'],
+    '6215': ['격투', '독'], '6503': ['물', '악'], '6549': ['풀', '격투'],
+    '6550': ['물'], '6570': ['노말', '고스트'], '6571': ['노말', '고스트'],
+    '6628': ['에스퍼', '비행'], '6705': ['강철', '드래곤'], '6706': ['강철', '드래곤'],
+    '6713': ['얼음', '바위'], '6724': ['풀', '격투'],
+    '479-fan': ['전기', '비행'], '479-frost': ['전기', '얼음'],
+    '479-heat': ['전기', '불꽃'], '479-mow': ['전기', '풀'], '479-wash': ['전기', '물'],
+    '492-sky': ['풀', '비행'], '493-bug': ['벌레'], '493-dark': ['악'],
+    '493-dragon': ['드래곤'], '493-electric': ['전기'], '493-fairy': ['페어리'],
+    '493-fighting': ['격투'], '493-fire': ['불꽃'], '493-flying': ['비행'],
+    '493-ghost': ['고스트'], '493-grass': ['풀'], '493-ground': ['땅'],
+    '493-ice': ['얼음'], '493-normal': ['노말'], '493-poison': ['독'],
+    '493-psychic': ['에스퍼'], '493-rock': ['바위'], '493-steel': ['강철'],
+    '493-water': ['물'], '555-zen': ['불꽃', '에스퍼'],
+    '648-pirouette': ['노말', '격투'], '720-unbound': ['에스퍼', '악'],
+    '741-pau': ['불꽃', '비행'], '741-pompom': ['전기', '비행'],
+    '741-sensu': ['고스트', '비행'], '773-bug': ['벌레'], '773-dark': ['악'],
+    '773-dragon': ['드래곤'], '773-electric': ['전기'], '773-fairy': ['페어리'],
+    '773-fighting': ['격투'], '773-fire': ['불꽃'], '773-flying': ['비행'],
+    '773-ghost': ['고스트'], '773-grass': ['풀'], '773-ground': ['땅'],
+    '773-ice': ['얼음'], '773-poison': ['독'], '773-psychic': ['에스퍼'],
+    '773-rock': ['바위'], '773-steel': ['강철'], '773-water': ['물'],
+    '800-dawn-wings': ['에스퍼', '고스트'], '800-dusk-mane': ['에스퍼', '강철'],
+    '800-ultra': ['에스퍼', '드래곤'], '888-crowned': ['페어리', '강철'],
+    '888-behemoth-blade': ['페어리', '강철'], '889-crowned': ['격투', '강철'],
+    '889-behemoth-bash': ['격투', '강철'], '892-rapid-strike': ['물', '격투'],
+    '898-ice': ['에스퍼', '얼음'], '898-shadow': ['에스퍼', '고스트']
+};
+
+function getPokemonTypesForRoll(pokemon, formSprite) {
+    return [...(POKEMON_FORM_TYPES_BY_SPRITE[formSprite] || pokemon.types)];
+}
+
+function renderPokemonTypeIcons(container, types) {
+    if (!container) return;
+    container.replaceChildren();
+    container.className = 'info-value type-result-icons';
+    if (!Array.isArray(types) || types.length === 0) {
+        container.textContent = '—';
+        return;
+    }
+
+    types.forEach(type => {
+        const key = POKEMON_TYPE_SPRITE_KEY_BY_NAME[type];
+        const frame = key && POKEMON_TYPE_ATLAS[key];
+        if (!frame) {
+            const label = document.createElement('span');
+            label.textContent = type;
+            container.appendChild(label);
+            return;
+        }
+
+        const icon = document.createElement('span');
+        icon.className = 'pokemon-type-sprite';
+        icon.setAttribute('role', 'img');
+        icon.setAttribute('aria-label', type);
+        icon.title = type;
+        const scale = 2;
+        icon.style.width = `${frame.width * scale}px`;
+        icon.style.height = `${frame.height * scale}px`;
+        icon.style.backgroundImage = "url('asset/types_ko.png')";
+        icon.style.backgroundSize = '64px 560px';
+        icon.style.backgroundPosition = `-${frame.x * scale}px -${frame.y * scale}px`;
+        container.appendChild(icon);
+    });
+}
+
 function getIncomeWithShinyBonus(baseIncome, isShiny) {
     const income = Number(baseIncome) || 1;
     return isShiny ? Math.pow(income, 2) : income;
@@ -494,7 +584,10 @@ function playPokemonAnimation(pokemon, isShiny, gender, isMega = false, megaSpri
     let key = fname;
     let spriteUrl = `asset/pokemon/${fname}.png`;
 
-    if (formSprite) {
+    if (!formSprite && pokemon.id === 902 && gender === 'female') {
+        key = isShiny ? 's_902-female' : '902-female';
+        spriteUrl = isShiny ? 'asset/pokemon/shiny/902-female.png' : 'asset/pokemon/902-female.png';
+    } else if (formSprite) {
         const formVariant = getPokemonFormVariant(pokemon.id, formSprite);
         const hasFormShiny = formVariant
             ? formVariant.hasShinySprite
@@ -524,7 +617,8 @@ function playPokemonAnimation(pokemon, isShiny, gender, isMega = false, megaSpri
             || (typeof POKEMON_ATLAS !== 'undefined' && (POKEMON_ATLAS[key] || POKEMON_ATLAS[fname]))
             || null)
         : ((typeof POKEMON_ATLAS !== 'undefined')
-            ? (POKEMON_ATLAS[key] || POKEMON_ATLAS[fname] || POKEMON_ATLAS[String(pokemon.id)])
+            ? ((typeof POKEMON_GENDER_ATLAS !== 'undefined' && POKEMON_GENDER_ATLAS[key])
+                || POKEMON_ATLAS[key] || POKEMON_ATLAS[fname] || POKEMON_ATLAS[String(pokemon.id)])
             : null);
 
     // Load sprite sheet image
@@ -594,21 +688,16 @@ function executeRoll() {
         }
     }
 
-    // 2단계: 타입 추첨 (18개 타입 모두 동일 확률 1/18)
-    let selectedType = TYPE_LIST[Math.floor(Math.random() * TYPE_LIST.length)];
-
-    // 3단계: 등급 추첨
-    // 일반 96.47%, 환상 1.365%, 준전설 1.365%, 초전설 0.39%
+    // 2단계: 등급 추첨
     const tierRand = Math.random();
     let selectedTier = "일반";
-    if (tierRand < 0.0039) {
-        selectedTier = "초전설";
-    } else if (tierRand < 0.0039 + 0.01365) {
-        selectedTier = "준전설";
-    } else if (tierRand < 0.0039 + 0.01365 + 0.01365) {
-        selectedTier = "환상";
-    } else {
-        selectedTier = "일반";
+    let tierRateCumulative = 0;
+    for (const tier of TIER_LIST) {
+        tierRateCumulative += TIER_RATES[tier] || 0;
+        if (tierRand < tierRateCumulative) {
+            selectedTier = tier;
+            break;
+        }
     }
 
     // 폼도 일반 포켓몬과 같은 한 개의 추첨 후보로 취급합니다.
@@ -624,10 +713,9 @@ function executeRoll() {
     }
 
     if (selectedPokemon) {
-        selectedType = selectedPokemon.types[0];
         selectedTier = selectedPokemon.tier;
     } else {
-        const baseCandidates = getPokemonByTypeAndTier(selectedType, selectedTier);
+        const baseCandidates = getPokemonByTier(selectedTier);
         const candidateList = [];
         for (const pokemon of baseCandidates) {
             const forms = POKEMON_FORM_VARIANTS_BY_ID.get(pokemon.id) || [];
@@ -677,7 +765,7 @@ function executeRoll() {
     return {
         uid: Date.now() + "_" + Math.random().toString(36).substr(2, 9),
         ball: selectedBall,
-        type: selectedType,
+        type: getPokemonTypesForRoll(selectedPokemon, selectedFormVariant?.sprite || null),
         tier: selectedTier,
         pokemon: { ...selectedPokemon }, // Clone object so POKEMON_DB reference is never mutated
         formSprite: selectedFormVariant?.sprite || null,
@@ -700,7 +788,7 @@ function triggerTierCinematicEffects(tier) {
 
     // Glow on canvas
     if (pokemonCanvas) {
-        pokemonCanvas.classList.remove('glow-준전설', 'glow-환상', 'glow-초전설');
+        pokemonCanvas.classList.remove('glow-준전설', 'glow-패러독스', 'glow-환상', 'glow-초전설');
         pokemonCanvas.classList.add(`glow-${tier}`);
     }
 
@@ -711,6 +799,7 @@ function triggerTierCinematicEffects(tier) {
         if (tierAnnounceTitle) {
             const titles = {
                 "준전설": "SUB-LEGENDARY DISCOVERY",
+                "패러독스": "PARADOX ENCOUNTER",
                 "환상": "MYTHICAL ENCOUNTER",
                 "초전설": "ANCIENT LEGENDARY DESCENDS"
             };
@@ -724,9 +813,10 @@ function triggerTierCinematicEffects(tier) {
 
     // Sparkle Particles
     tierParticlesContainer.innerHTML = '';
-    const count = tier === "초전설" ? 32 : (tier === "환상" ? 24 : 16);
+    const count = tier === "초전설" ? 32 : (tier === "환상" ? 24 : (tier === "패러독스" ? 20 : 16));
     const colors = {
         "준전설": ["#ffaa33", "#ffd700", "#ff8800"],
+        "패러독스": ["#7de3ff", "#a889ff", "#e3f7ff"],
         "환상": ["#ff66cc", "#bb44ff", "#00f2ff"],
         "초전설": ["#ff3333", "#ffd700", "#ff0066"]
     }[tier] || ["#fff"];
@@ -833,7 +923,7 @@ function roll() {
     if (tierParticlesContainer) tierParticlesContainer.innerHTML = '';
     if (tierAnnouncementBanner) tierAnnouncementBanner.classList.remove('show');
     if (pokemonCanvas) {
-        pokemonCanvas.classList.remove('glow-준전설', 'glow-환상', 'glow-초전설');
+        pokemonCanvas.classList.remove('glow-준전설', 'glow-패러독스', 'glow-환상', 'glow-초전설');
     }
 
     // Clear canvas and stop ongoing animation
@@ -864,10 +954,7 @@ function roll() {
     // Step 2: Reveal Type
     setTimeout(() => {
         if (!isRolling) return;
-        resultType.textContent = result.type;
-        resultType.style.color = TYPE_COLORS[result.type] || "#fff";
-        resultType.className = "type-badge";
-        resultType.style.backgroundColor = TYPE_COLORS[result.type] || "#333";
+        renderPokemonTypeIcons(resultType, result.type);
     }, 320);
 
     // 흔들림 효과음 2차 (pb_move)
@@ -883,6 +970,7 @@ function roll() {
         const tierColor = {
             "일반": "var(--tier-일반)",
             "준전설": "var(--tier-준전설)",
+            "패러독스": "var(--tier-패러독스)",
             "환상": "var(--tier-환상)",
             "초전설": "var(--tier-초전설)"
         }[result.tier];
@@ -921,8 +1009,8 @@ function triggerReveal(result) {
         triggerShinyEffects();
     }
 
-    // 희귀 등급(준전설, 환상, 초전설) 특별 시네마틱 연출
-    if (result.tier === "준전설" || result.tier === "환상" || result.tier === "초전설") {
+    // 희귀 등급 특별 시네마틱 연출
+    if (result.tier === "준전설" || result.tier === "패러독스" || result.tier === "환상" || result.tier === "초전설") {
         triggerTierCinematicEffects(result.tier);
     }
 
@@ -2395,6 +2483,7 @@ function renderMegaEvolutionChamber() {
         tierEl.style.color = {
             "일반": "var(--tier-일반)",
             "준전설": "var(--tier-준전설)",
+            "패러독스": "var(--tier-패러독스)",
             "환상": "var(--tier-환상)",
             "초전설": "var(--tier-초전설)"
         }[item.tier] || "#fff";
@@ -3362,7 +3451,7 @@ function resetGameStateToDefault() {
     if (pokemonCanvas) {
         const ctx = pokemonCanvas.getContext('2d');
         ctx.clearRect(0, 0, pokemonCanvas.width, pokemonCanvas.height);
-        pokemonCanvas.classList.remove('revealed', 'shiny-glow', 'glow-준전설', 'glow-환상', 'glow-초전설');
+        pokemonCanvas.classList.remove('revealed', 'shiny-glow', 'glow-준전설', 'glow-패러독스', 'glow-환상', 'glow-초전설');
     }
     if (ballStage) ballStage.style.display = 'flex';
     if (pokemonReveal) pokemonReveal.style.display = 'none';
