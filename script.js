@@ -800,6 +800,13 @@ function triggerShinyEffects() {
     }
 }
 
+// --- Cloud Save Change Notification Hook ---
+function notifyGameStateChanged(immediate = false) {
+    if (typeof window.onGameStateChanged === 'function') {
+        window.onGameStateChanged(immediate);
+    }
+}
+
 // --- Roll Animation & Presentation ---
 
 function roll() {
@@ -935,6 +942,7 @@ function triggerReveal(result) {
     // UI 동기화
     updateInventoryUI();
     updatePokedexStats();
+    notifyGameStateChanged(false);
 
     // 롤 상태 해제 (포켓몬을 확인할 수 있도록 딜레이 증가)
     setTimeout(() => {
@@ -986,6 +994,7 @@ if (inventorySortSelect) {
     inventorySortSelect.addEventListener('change', () => {
         inventorySortMode = inventorySortSelect.value;
         updateInventoryUI();
+        notifyGameStateChanged(false);
     });
 }
 
@@ -993,6 +1002,7 @@ if (gymSortSelect) {
     gymSortSelect.addEventListener('change', () => {
         gymSortMode = gymSortSelect.value;
         openWorkspaceSelectModal(false);
+        notifyGameStateChanged(false);
     });
 }
 
@@ -1211,6 +1221,7 @@ invReleaseBtn.addEventListener('click', () => {
     if (idx !== -1) {
         inventory.splice(idx, 1);
         updateInventoryUI();
+        notifyGameStateChanged(false);
     }
     closeDetailModal();
 });
@@ -1391,6 +1402,7 @@ for (let i = 0; i < 5; i++) {
 
             updateWorkspaceUI();
             updateInventoryUI();
+            notifyGameStateChanged(false);
         } else {
             // Open Assign Modal
             activeWorkspaceSlotIndex = i;
@@ -1442,6 +1454,7 @@ function openWorkspaceSelectModal(playSound = true) {
                 workspaceSelectModal.classList.remove('active');
                 updateWorkspaceUI();
                 updateInventoryUI();
+                notifyGameStateChanged(false);
             });
 
             wsSelectGrid.appendChild(slot);
@@ -1468,6 +1481,10 @@ closeBtns.forEach(btn => {
         researchPreviewGeneration++;
         const megaModal = document.getElementById('mega-modal');
         if (megaModal) megaModal.classList.remove('active');
+        const authModal = document.getElementById('auth-modal');
+        if (authModal) authModal.classList.remove('active');
+        const conflictModal = document.getElementById('cloud-conflict-modal');
+        if (conflictModal) conflictModal.classList.remove('active');
         closeDetailModal();
     });
 });
@@ -1988,6 +2005,7 @@ function initMegaShopSystem() {
             rotateMegaShopStock();
             updateMegaShopTimerDisplay();
             renderMegaShop();
+            notifyGameStateChanged(false);
         });
     }
 }
@@ -2482,6 +2500,7 @@ function executeMegaEvolution(item, stone) {
     updateInventoryUI();
     renderMegaEvolutionChamber();
     updateMegaBadge();
+    notifyGameStateChanged(true);
 }
 
 // Render Tab 2: Mega Stone Shop (3 Random Stones Every 5 Minutes)
@@ -2533,6 +2552,7 @@ function renderMegaShop() {
                 renderMegaShop();
                 renderOwnedStonesBar();
                 updateMegaBadge();
+                notifyGameStateChanged(true);
             }
         });
 
@@ -2786,6 +2806,7 @@ function executeResearchFusion(recipe) {
     if (typeof playSfx === 'function') playSfx('buy');
     renderResearchModule(researchCurrentModule);
     setResearchStatus(`${recipe.resultName} 변환 완료! 초당 ${resultIncome.toLocaleString()} 포켓코인을 벌어요.`);
+    notifyGameStateChanged(true);
 }
 
 function renderOriginFormOptions() {
@@ -2816,6 +2837,7 @@ function renderOriginFormOptions() {
             if (typeof playSfx === 'function') playSfx('buy');
             renderResearchModule('orbs');
             setResearchStatus(`${recipe.resultName} 변환 완료! 초당 ${transformedIncome.toLocaleString()} 포켓코인을 벌어요.`);
+            notifyGameStateChanged(true);
         });
         card.appendChild(action);
         researchOptions.appendChild(card);
@@ -3013,11 +3035,371 @@ function renderGigantamaxOptions() {
         renderResearchModule('daisp');
         const transformationName = labGigantamax.isEternamax ? '무한다이맥스' : '거다이맥스';
         setResearchStatus(`${labGigantamax.name}이(가) ${transformationName} 중입니다. 30분 동안 초당 ${labGigantamax.income.toLocaleString()} 포켓코인을 벌어요.`);
+        notifyGameStateChanged(true);
     });
 
 }
 
 researchBackBtn.addEventListener('click', returnToResearchMenu);
+
+// ==================== Cloud Save Serialization API ====================
+function serializeFormSetMap(mapObj) {
+    const out = {};
+    mapObj.forEach((setVal, key) => {
+        if (setVal && setVal.size > 0) {
+            out[String(key)] = Array.from(setVal);
+        }
+    });
+    return out;
+}
+
+function restoreFormSetMap(mapObj, rawObj) {
+    mapObj.clear();
+    if (!rawObj || typeof rawObj !== 'object') return;
+    Object.entries(rawObj).forEach(([key, arr]) => {
+        const numKey = Number(key);
+        if (!Number.isInteger(numKey) || !Array.isArray(arr)) return;
+        const cleanSet = new Set(arr.filter(v => typeof v === 'string' && v.length > 0));
+        if (cleanSet.size > 0) {
+            mapObj.set(numKey, cleanSet);
+        }
+    });
+}
+
+function hasLocalGameProgress() {
+    return totalRolls > 0 || inventory.length > 0 || pokedexDiscovered.size > 0 || Object.values(ownedMegaStones).some(v => v > 0) || !!labGigantamax;
+}
+
+function exportGameSaveData() {
+    const compressedInventory = inventory.map(item => {
+        const entry = {
+            uid: item.uid,
+            pokemonId: item.pokemon ? item.pokemon.id : 1,
+            ballId: item.ball ? item.ball.id : 'pb',
+            type: item.type || (item.pokemon?.types?.[0] || '노말'),
+            tier: item.tier || (item.pokemon?.tier || '일반'),
+            isShiny: !!item.isShiny,
+            gender: item.gender || '무성',
+            income: Number(item.income) || 1,
+            isWorking: !!item.isWorking
+        };
+        if (item.formSprite) entry.formSprite = item.formSprite;
+        if (item.formName) entry.formName = item.formName;
+        if (item.researchName) entry.researchName = item.researchName;
+        if (item.isMega) {
+            entry.isMega = true;
+            if (item.megaStoneId) entry.megaStoneId = item.megaStoneId;
+            if (item.megaSprite) entry.megaSprite = item.megaSprite;
+            if (item.megaName) entry.megaName = item.megaName;
+        }
+        if (item.isGigantamax) {
+            entry.isGigantamax = true;
+            if (item.gigantamaxExpiresAt) entry.gigantamaxExpiresAt = item.gigantamaxExpiresAt;
+            if (item.incomeBeforeGigantamax != null) entry.incomeBeforeGigantamax = item.incomeBeforeGigantamax;
+        }
+        return entry;
+    });
+
+    const cleanMegaStones = {};
+    Object.entries(ownedMegaStones).forEach(([stoneId, qty]) => {
+        const n = Number(qty);
+        if (Number.isFinite(n) && n > 0) {
+            cleanMegaStones[stoneId] = Math.floor(n);
+        }
+    });
+
+    const compressedLabGigantamax = labGigantamax ? {
+        pokemonId: labGigantamax.pokemon ? labGigantamax.pokemon.id : 25,
+        name: labGigantamax.name || '',
+        isShiny: !!labGigantamax.isShiny,
+        sprite: labGigantamax.sprite || null,
+        income: Number(labGigantamax.income) || 1500,
+        isEternamax: !!labGigantamax.isEternamax,
+        expiresAt: Number(labGigantamax.expiresAt) || 0,
+        expired: !!labGigantamax.expired
+    } : null;
+
+    return {
+        version: 2,
+        clientSavedAt: Date.now(),
+        totalRolls: Number(totalRolls) || 0,
+        pokeCoins: Number(pokeCoins) || 0,
+        hasShinyCharm: !!hasShinyCharm,
+        inventorySortMode: inventorySortMode || 'newest',
+        gymSortMode: gymSortMode || 'newest',
+        pokedexDiscovered: Array.from(pokedexDiscovered),
+        unlockedPokemonForms: serializeFormSetMap(unlockedPokemonForms),
+        pokemonFormRollCycles: serializeFormSetMap(pokemonFormRollCycles),
+        ownedMegaStones: cleanMegaStones,
+        megaShopStockIds: megaShopStock.map(st => st.id),
+        megaShopTimer: Number(megaShopTimer) || 300,
+        currentArenaIndex: Number(currentArenaIndex) || 0,
+        arenaTimeRemaining: Number(arenaTimeRemaining) || 300,
+        bgmVolume: typeof bgmVolume !== 'undefined' ? Number(bgmVolume) : 0.5,
+        sfxVolume: typeof sfxVolume !== 'undefined' ? Number(sfxVolume) : 0.8,
+        workspaceSlotUids: workspaceSlots.map(slot => (slot && slot.uid ? slot.uid : null)),
+        labGigantamax: compressedLabGigantamax,
+        inventory: compressedInventory
+    };
+}
+
+function importGameSaveData(saveData) {
+    if (!saveData || typeof saveData !== 'object') return false;
+
+    if (typeof saveData.totalRolls === 'number' && Number.isFinite(saveData.totalRolls)) {
+        totalRolls = Math.max(0, Math.floor(saveData.totalRolls));
+    }
+    if (typeof saveData.pokeCoins === 'number' && Number.isFinite(saveData.pokeCoins)) {
+        pokeCoins = Math.max(0, Math.round(saveData.pokeCoins * 100) / 100);
+        aShards = pokeCoins;
+    }
+    hasShinyCharm = !!saveData.hasShinyCharm;
+
+    if (typeof saveData.inventorySortMode === 'string') {
+        inventorySortMode = saveData.inventorySortMode;
+        if (inventorySortSelect) inventorySortSelect.value = inventorySortMode;
+    }
+    if (typeof saveData.gymSortMode === 'string') {
+        gymSortMode = saveData.gymSortMode;
+        if (gymSortSelect) gymSortSelect.value = gymSortMode;
+    }
+
+    pokedexDiscovered.clear();
+    if (Array.isArray(saveData.pokedexDiscovered)) {
+        saveData.pokedexDiscovered.forEach(id => {
+            const numId = Number(id);
+            if (Number.isInteger(numId) && numId > 0) {
+                pokedexDiscovered.add(numId);
+            }
+        });
+    }
+
+    restoreFormSetMap(unlockedPokemonForms, saveData.unlockedPokemonForms);
+    restoreFormSetMap(pokemonFormRollCycles, saveData.pokemonFormRollCycles);
+
+    ownedMegaStones = {};
+    if (saveData.ownedMegaStones && typeof saveData.ownedMegaStones === 'object') {
+        Object.entries(saveData.ownedMegaStones).forEach(([stoneId, qty]) => {
+            const n = Number(qty);
+            if (Number.isFinite(n) && n > 0) {
+                ownedMegaStones[stoneId] = Math.floor(n);
+            }
+        });
+    }
+
+    // Rebuild inventory items from compressed records
+    const ballById = new Map(BALL_LIST.map(b => [b.id, b]));
+    const restoredInventory = [];
+    const invByUid = new Map();
+
+    if (Array.isArray(saveData.inventory)) {
+        saveData.inventory.forEach(raw => {
+            if (!raw || !raw.uid) return;
+            const pid = Number(raw.pokemonId);
+            const basePokemon = POKEMON_BY_ID[pid];
+            if (!basePokemon) return;
+
+            const ballObj = ballById.get(raw.ballId) || BALL_LIST[0];
+            const formSprite = raw.formSprite || null;
+            const formVariant = formSprite ? getPokemonFormVariant(pid, formSprite) : null;
+            const fallbackName = formVariant ? getPokemonFormName(basePokemon, formVariant) : null;
+
+            const item = {
+                uid: String(raw.uid),
+                ball: ballObj,
+                type: raw.type || basePokemon.types[0],
+                tier: raw.tier || basePokemon.tier,
+                pokemon: { ...basePokemon },
+                formSprite: formSprite,
+                formName: raw.formName || fallbackName || null,
+                researchName: raw.researchName || null,
+                isShiny: !!raw.isShiny,
+                gender: raw.gender || '무성',
+                income: (typeof raw.income === 'number' && Number.isFinite(raw.income))
+                    ? raw.income
+                    : getIncomeWithShinyBonus(getPokemonBaseIncome(basePokemon, formSprite), !!raw.isShiny),
+                isWorking: false,
+                isMega: !!raw.isMega,
+                megaStoneId: raw.megaStoneId || null,
+                megaSprite: raw.megaSprite || null,
+                megaName: raw.megaName || null,
+                isGigantamax: !!raw.isGigantamax,
+                gigantamaxExpiresAt: raw.gigantamaxExpiresAt || null,
+                incomeBeforeGigantamax: raw.incomeBeforeGigantamax != null ? raw.incomeBeforeGigantamax : null
+            };
+
+            if (!invByUid.has(item.uid)) {
+                invByUid.set(item.uid, item);
+                restoredInventory.push(item);
+                pokedexDiscovered.add(pid);
+            }
+        });
+    }
+    inventory = restoredInventory;
+
+    // Restore workspace slots & keep isWorking consistent
+    workspaceSlots = Array(5).fill(null);
+    const assignedUids = new Set();
+    if (Array.isArray(saveData.workspaceSlotUids)) {
+        for (let i = 0; i < 5; i++) {
+            const uid = saveData.workspaceSlotUids[i];
+            if (uid && !assignedUids.has(uid) && invByUid.has(uid)) {
+                const slotItem = invByUid.get(uid);
+                slotItem.isWorking = true;
+                workspaceSlots[i] = slotItem;
+                assignedUids.add(uid);
+            }
+        }
+    }
+
+    // Restore Research Lab Gigantamax state
+    labGigantamax = null;
+    if (saveData.labGigantamax && typeof saveData.labGigantamax === 'object') {
+        const gRaw = saveData.labGigantamax;
+        const gPokemon = POKEMON_BY_ID[Number(gRaw.pokemonId)];
+        if (gPokemon) {
+            const expiresAt = Number(gRaw.expiresAt) || 0;
+            labGigantamax = {
+                pokemon: { ...gPokemon },
+                name: gRaw.name || gPokemon.name,
+                isShiny: !!gRaw.isShiny,
+                sprite: gRaw.sprite || null,
+                income: Number(gRaw.income) || 1500,
+                isEternamax: !!gRaw.isEternamax,
+                expiresAt: expiresAt,
+                expired: !!gRaw.expired || (expiresAt <= Date.now())
+            };
+        }
+    }
+    selectedDaispPokemonUid = null;
+
+    // Restore Mega Shop Stock & Timer
+    if (Array.isArray(saveData.megaShopStockIds) && typeof MEGA_ITEM_BY_ID !== 'undefined') {
+        const stock = saveData.megaShopStockIds.map(id => MEGA_ITEM_BY_ID[id]).filter(Boolean);
+        if (stock.length > 0) {
+            megaShopStock = stock.slice(0, 3);
+        } else {
+            rotateMegaShopStock();
+        }
+    }
+    if (typeof saveData.megaShopTimer === 'number' && Number.isFinite(saveData.megaShopTimer)) {
+        megaShopTimer = Math.max(1, Math.min(300, Math.floor(saveData.megaShopTimer)));
+        updateMegaShopTimerDisplay();
+    }
+
+    // Restore Arena & Timer
+    if (typeof saveData.currentArenaIndex === 'number' && Number.isInteger(saveData.currentArenaIndex)) {
+        updateArena(saveData.currentArenaIndex);
+    }
+    if (typeof saveData.arenaTimeRemaining === 'number' && Number.isFinite(saveData.arenaTimeRemaining)) {
+        arenaTimeRemaining = Math.max(1, Math.min(300, Math.floor(saveData.arenaTimeRemaining)));
+        if (areaTimerValEl) areaTimerValEl.textContent = formatArenaTime(arenaTimeRemaining);
+    }
+
+    // Restore audio volumes if present
+    if (typeof saveData.bgmVolume === 'number' && typeof setBgmVolume === 'function') {
+        setBgmVolume(saveData.bgmVolume);
+        const bgmSlider = document.getElementById('bgm-volume-slider');
+        if (bgmSlider) updateSliderGradient(bgmSlider);
+    }
+    if (typeof saveData.sfxVolume === 'number' && typeof setSfxVolume === 'function') {
+        setSfxVolume(saveData.sfxVolume);
+        const sfxSlider = document.getElementById('sfx-volume-slider');
+        if (sfxSlider) updateSliderGradient(sfxSlider);
+    }
+
+    // Refresh all visible displays and panels
+    if (totalRollsDisplay) totalRollsDisplay.textContent = totalRolls.toLocaleString();
+    updateCurrencyDisplays();
+    updateInventoryUI();
+    updatePokedexStats();
+    updateWorkspaceUI();
+    updateMegaBadge();
+    renderOwnedStonesBar();
+
+    if (collectionPanel && collectionPanel.classList.contains('active')) renderPokedex();
+    if (workspaceSelectModal && workspaceSelectModal.classList.contains('active')) openWorkspaceSelectModal(false);
+    if (megaModal && megaModal.classList.contains('active')) {
+        if (megaTabBag && megaTabBag.classList.contains('active')) renderMegaStoneBag();
+        else if (megaTabShop && megaTabShop.classList.contains('active')) renderMegaShop();
+        else renderMegaEvolutionChamber();
+    }
+    if (researchPanel && researchPanel.classList.contains('active') && researchCurrentModule) {
+        renderResearchModule(researchCurrentModule);
+    }
+    return true;
+}
+
+function resetGameStateToDefault() {
+    totalRolls = 0;
+    pokeCoins = 990000;
+    aShards = pokeCoins;
+    hasShinyCharm = false;
+    forceNextShiny = false;
+    forcedNextPokemonSelection = null;
+    inventorySortMode = 'newest';
+    gymSortMode = 'newest';
+    if (inventorySortSelect) inventorySortSelect.value = 'newest';
+    if (gymSortSelect) gymSortSelect.value = 'newest';
+
+    inventory = [];
+    pokedexDiscovered.clear();
+    workspaceSlots = Array(5).fill(null);
+    labGigantamax = null;
+    selectedDaispPokemonUid = null;
+    unlockedPokemonForms.clear();
+    pokemonFormRollCycles.clear();
+    ownedMegaStones = {};
+    megaShopTimer = 300;
+    rotateMegaShopStock();
+    updateMegaShopTimerDisplay();
+
+    if (animInterval) {
+        clearInterval(animInterval);
+        animInterval = null;
+    }
+    animGeneration++;
+    if (pokemonCanvas) {
+        const ctx = pokemonCanvas.getContext('2d');
+        ctx.clearRect(0, 0, pokemonCanvas.width, pokemonCanvas.height);
+        pokemonCanvas.classList.remove('revealed', 'shiny-glow', 'glow-준전설', 'glow-환상', 'glow-초전설');
+    }
+    if (ballStage) ballStage.style.display = 'flex';
+    if (pokemonReveal) pokemonReveal.style.display = 'none';
+    if (ballImg) {
+        ballImg.src = 'asset/pokeball/pb.png';
+        ballImg.className = 'ball-img';
+    }
+    if (shinyBadge) shinyBadge.style.display = 'none';
+    if (resultBall) { resultBall.textContent = '—'; resultBall.style.color = ''; }
+    if (resultType) { resultType.textContent = '—'; resultType.className = 'info-value'; resultType.style.backgroundColor = ''; resultType.style.color = ''; }
+    if (resultTier) { resultTier.textContent = '—'; resultTier.style.color = ''; }
+    if (resultPokemon) { resultPokemon.textContent = '—'; resultPokemon.style.color = ''; }
+    if (resultGender) { resultGender.textContent = '—'; }
+
+    if (totalRollsDisplay) totalRollsDisplay.textContent = '0';
+    updateCurrencyDisplays();
+    updateInventoryUI();
+    updatePokedexStats();
+    updateWorkspaceUI();
+    updateMegaBadge();
+    renderOwnedStonesBar();
+
+    if (collectionPanel && collectionPanel.classList.contains('active')) renderPokedex();
+    if (megaModal && megaModal.classList.contains('active')) {
+        if (megaTabBag && megaTabBag.classList.contains('active')) renderMegaStoneBag();
+        else if (megaTabShop && megaTabShop.classList.contains('active')) renderMegaShop();
+        else renderMegaEvolutionChamber();
+    }
+    if (researchPanel && researchPanel.classList.contains('active') && researchCurrentModule) {
+        renderResearchModule(researchCurrentModule);
+    }
+}
+
+window.exportGameSaveData = exportGameSaveData;
+window.importGameSaveData = importGameSaveData;
+window.hasLocalGameProgress = hasLocalGameProgress;
+window.resetGameStateToDefault = resetGameStateToDefault;
 
 // Initialize Mega Shop System (5-Minute Rotation)
 initMegaShopSystem();

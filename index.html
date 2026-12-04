@@ -28,6 +28,21 @@
                 <span class="stat-label">Total Rolls</span>
                 <span class="stat-value" id="total-rolls-value">0</span>
             </div>
+            <div class="top-auth-group" id="top-auth-group">
+                <div class="auth-guest-controls" id="auth-guest-controls">
+                    <button type="button" class="top-auth-btn login-btn" id="top-login-btn">로그인</button>
+                    <button type="button" class="top-auth-btn signup-btn" id="top-signup-btn">회원가입</button>
+                </div>
+                <div class="auth-user-controls" id="auth-user-controls" hidden>
+                    <div class="auth-user-chip" id="auth-user-chip" title="계정 및 동기화 상태">
+                        <span class="cloud-sync-dot" id="cloud-sync-dot"></span>
+                        <span class="auth-user-name" id="auth-user-name">트레이너</span>
+                    </div>
+                    <button type="button" class="top-cloud-btn save-btn" id="top-cloud-save-btn" title="클라우드에 지금 저장">💾 저장</button>
+                    <button type="button" class="top-cloud-btn load-btn" id="top-cloud-load-btn" title="클라우드에서 불러오기">📥 불러오기</button>
+                    <button type="button" class="top-auth-btn logout-btn" id="top-logout-btn">로그아웃</button>
+                </div>
+            </div>
         </div>
     </header>
 
@@ -350,6 +365,31 @@
                         </div>
                     </div>
                 </div>
+                <!-- Cloud Save & Account -->
+                <div class="settings-section settings-cloud-section">
+                    <div class="settings-cloud-header">
+                        <div class="settings-label">
+                            <span class="settings-icon">☁️</span>
+                            <div>
+                                <span class="settings-title">계정 및 클라우드 저장</span>
+                                <div class="settings-cloud-subtitle" id="settings-cloud-subtitle">로그인하면 진행 데이터가 클라우드에 안전하게 저장됩니다.</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="settings-cloud-meta" id="settings-cloud-meta" hidden>
+                        <span class="settings-cloud-account" id="settings-cloud-account">—</span>
+                        <span class="settings-cloud-time" id="settings-cloud-time">마지막 저장: 기록 없음</span>
+                    </div>
+                    <div class="settings-cloud-actions" id="settings-cloud-guest-actions">
+                        <button type="button" class="settings-cloud-btn login" id="settings-login-btn">로그인</button>
+                        <button type="button" class="settings-cloud-btn signup" id="settings-signup-btn">회원가입</button>
+                    </div>
+                    <div class="settings-cloud-actions" id="settings-cloud-user-actions" hidden>
+                        <button type="button" class="settings-cloud-btn save" id="settings-cloud-save-btn">💾 클라우드 저장</button>
+                        <button type="button" class="settings-cloud-btn load" id="settings-cloud-load-btn">📥 불러오기</button>
+                        <button type="button" class="settings-cloud-btn logout" id="settings-logout-btn">로그아웃</button>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
@@ -512,6 +552,91 @@
         </div>
     </div>
 
+    <!-- Auth Modal (Login / Sign Up) -->
+    <div id="auth-modal" class="overlay-panel">
+        <div class="panel-content auth-panel-content">
+            <div class="panel-header auth-panel-header">
+                <div class="auth-header-title-wrap">
+                    <h2 id="auth-modal-title">트레이너 로그인</h2>
+                    <span class="auth-header-sub" id="auth-modal-subtitle">Pokémon RNG 클라우드 저장소에 접속합니다</span>
+                </div>
+                <button type="button" class="close-panel" id="close-auth-modal">&times;</button>
+            </div>
+
+            <div class="auth-mode-tabs" role="tablist" aria-label="계정 메뉴 전환">
+                <button type="button" class="auth-tab-btn active" id="auth-tab-login" role="tab" aria-selected="true">로그인</button>
+                <button type="button" class="auth-tab-btn" id="auth-tab-signup" role="tab" aria-selected="false">회원가입</button>
+            </div>
+
+            <button type="button" class="auth-google-btn" id="auth-google-btn">
+                <svg class="auth-google-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
+                    <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
+                    <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>
+                    <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
+                </svg>
+                <span id="auth-google-btn-text">Google 계정으로 로그인</span>
+            </button>
+
+            <div class="auth-divider"><span>또는 이메일로 계속하기</span></div>
+
+            <form id="auth-form" class="auth-form">
+                <div class="auth-field" id="auth-nickname-field" hidden>
+                    <label for="auth-nickname-input">트레이너 닉네임 (선택)</label>
+                    <input type="text" id="auth-nickname-input" maxlength="20" placeholder="예: 레드" autocomplete="nickname">
+                </div>
+                <div class="auth-field">
+                    <label for="auth-email-input">이메일</label>
+                    <input type="email" id="auth-email-input" placeholder="trainer@example.com" autocomplete="email" required>
+                </div>
+                <div class="auth-field">
+                    <label for="auth-password-input">비밀번호</label>
+                    <input type="password" id="auth-password-input" minlength="6" placeholder="6자 이상 입력" autocomplete="current-password" required>
+                </div>
+                <div class="auth-field" id="auth-password-confirm-field" hidden>
+                    <label for="auth-password-confirm-input">비밀번호 확인</label>
+                    <input type="password" id="auth-password-confirm-input" minlength="6" placeholder="비밀번호를 다시 입력" autocomplete="new-password">
+                </div>
+
+                <div class="auth-status-msg" id="auth-status-msg" role="status" aria-live="polite"></div>
+
+                <button type="submit" class="auth-submit-btn" id="auth-submit-btn">로그인</button>
+            </form>
+        </div>
+    </div>
+
+    <!-- Cloud Save Conflict Modal -->
+    <div id="cloud-conflict-modal" class="overlay-panel">
+        <div class="panel-content auth-panel-content">
+            <div class="panel-header auth-panel-header">
+                <div class="auth-header-title-wrap">
+                    <h2>☁️ 저장 데이터 선택</h2>
+                    <span class="auth-header-sub">클라우드와 현재 화면에 모두 플레이 기록이 있습니다.</span>
+                </div>
+                <button type="button" class="close-panel" id="close-conflict-modal">&times;</button>
+            </div>
+
+            <div class="conflict-compare-grid">
+                <div class="conflict-card cloud">
+                    <div class="conflict-card-title">☁️ 클라우드 저장 데이터</div>
+                    <div class="conflict-card-stats" id="conflict-cloud-stats">—</div>
+                </div>
+                <div class="conflict-card local">
+                    <div class="conflict-card-title">💻 현재 진행 데이터</div>
+                    <div class="conflict-card-stats" id="conflict-local-stats">—</div>
+                </div>
+            </div>
+
+            <div class="conflict-actions">
+                <button type="button" class="auth-submit-btn cloud-load-choice" id="conflict-use-cloud-btn">클라우드 데이터 불러오기</button>
+                <button type="button" class="auth-submit-btn cloud-overwrite-choice" id="conflict-use-local-btn">현재 데이터로 클라우드 덮어쓰기</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Cloud Sync Toast -->
+    <div id="cloud-toast" class="cloud-toast" role="status" aria-live="polite"></div>
+
     <!-- Scripts -->
     <script src="pokemon-data.js"></script>
     <script src="pokemon-income-data.js"></script>
@@ -520,5 +645,6 @@
     <script src="mega-data.js"></script>
     <script src="bgm.js"></script>
     <script src="script.js"></script>
+    <script type="module" src="firebase-auth-save.js"></script>
 </body>
 </html>
