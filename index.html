@@ -79,6 +79,10 @@
             <span class="side-icon">⚙️</span>
             <span class="side-label">설정</span>
         </button>
+        <button class="side-menu-btn profile-btn" id="profile-btn">
+            <span class="side-icon">👤</span>
+            <span class="side-label">프로필</span>
+        </button>
     </nav>
 
     <!-- Floating Mega Evolution Trigger Button (Right Side) -->
@@ -168,6 +172,7 @@
         </div>
 
         <!-- Roll Controls -->
+        <div id="roll-storage-status" class="roll-storage-status" role="status" aria-live="polite"></div>
         <section class="roll-controls">
             <button class="roll-btn" id="roll-button">ROLL</button>
             <button class="auto-roll-toggle" id="auto-roll-toggle">AUTO ROLL: OFF</button>
@@ -192,6 +197,11 @@
                     <option value="dex-desc">도감 순서 (1025 ~ 1)</option>
                     <option value="income">최대 수익</option>
                 </select>
+            </div>
+            <div class="inventory-capacity-bar">
+                <span id="inventory-capacity-label">보관함 0 / 30</span>
+                <button id="inventory-capacity-upgrade" type="button" class="inv-action-btn">용량 확장 · 1,000 코인</button>
+                <small>강화할 때마다 비용 25% 증가</small>
             </div>
             <div class="inventory-grid" id="inventory-grid">
                 <!-- 동적 생성 -->
@@ -323,11 +333,11 @@
                 </div>
                 <button class="close-panel achievement-close" type="button" aria-label="업적 창 닫기">&times;</button>
             </header>
-            <div class="achievement-preview-note"><span>안내</span> 진행도는 자동 저장됩니다. J·S·B 메뉴의 버튼은 조건과 관계없이 모든 업적 보상을 지급합니다.</div>
+            <div class="achievement-preview-note"><span>안내</span> 업적 진행도는 자동 저장됩니다.</div>
             <div class="achievement-overview">
                 <div class="achievement-overview-copy"><span>완료한 업적</span><strong>0 <small>/ 41</small></strong></div>
                 <div class="achievement-overview-track"><span style="width:0%"></span></div>
-                <div class="achievement-overview-foot"><span>진행도 자동 기록</span><b>J·S·B에서 전체 보상 수령 가능</b></div>
+                <div class="achievement-overview-foot"><span>진행도 자동 기록</span><b>완료한 업적 보상 수령 가능</b></div>
             </div>
             <nav class="achievement-filters" aria-label="업적 분류">
                 <button class="achievement-filter active" data-achievement-filter="pokedex">도감 <span>34</span></button>
@@ -337,6 +347,25 @@
             </nav>
             <div class="achievement-list" id="achievement-list"></div>
             <div class="achievement-empty" id="achievement-empty" hidden>이 탭의 업적은 다음 단계에서 추가할 예정입니다.</div>
+        </section>
+    </div>
+
+    <div id="profile-panel" class="overlay-panel profile-overlay">
+        <section class="profile-panel-content">
+            <header class="profile-header">
+                <div><span class="achievement-eyebrow">TRAINER PROFILE</span><h2>트레이너 프로필</h2><p>칭호와 포켓몬 팀을 꾸며 전시해보세요.</p></div>
+                <button class="close-panel" id="close-profile-panel" type="button" aria-label="프로필 닫기">&times;</button>
+            </header>
+            <div class="profile-stats" id="profile-stats"></div>
+            <label class="profile-title-label" for="profile-title-select">대표 칭호</label>
+            <select id="profile-title-select" class="profile-title-select"></select>
+            <section class="profile-showcase-section"><h3>나의 포켓몬 전시</h3><div id="profile-showcase" class="profile-showcase"></div></section>
+            <section class="profile-box-section"><h3>전시할 포켓몬 선택 <small>(최대 6마리)</small></h3><div id="profile-pokemon-box" class="profile-pokemon-box"></div></section>
+            <section id="profile-picker-modal" class="profile-picker-modal" hidden>
+                <header><h3>전시할 포켓몬 선택</h3><button id="profile-picker-close" type="button" aria-label="닫기">×</button></header>
+                <div class="inventory-sort-toolbar"><label for="profile-picker-sort">정렬</label><select id="profile-picker-sort" class="inventory-sort-select"><option value="newest">획득 순서 (최신순)</option><option value="oldest">획득 순서 (오래된순)</option><option value="dex-asc">도감 순서 (1 ~ 1025)</option><option value="dex-desc">도감 순서 (1025 ~ 1)</option><option value="income">최대 수익</option></select></div>
+                <div id="profile-picker-list" class="profile-picker-list"></div>
+            </section>
         </section>
     </div>
 
@@ -384,6 +413,16 @@
                                    oninput="setBgmVolume(this.value / 100); document.getElementById('bgm-volume-value').textContent = this.value + '%'">
                             <span class="volume-value" id="bgm-volume-value">50%</span>
                         </div>
+                    </div>
+                </div>
+                <div class="settings-section auto-delete-section">
+                    <div class="settings-row">
+                        <div class="settings-label"><span class="settings-icon">🗑️</span><span class="settings-title">포켓몬 자동 삭제</span></div>
+                        <div class="settings-control"><label class="auto-delete-toggle"><input type="checkbox" id="auto-delete-enabled"><span>사용</span></label></div>
+                    </div>
+                    <div class="auto-delete-threshold-row">
+                        <label for="auto-delete-threshold">뽑은 포켓몬의 초당 수익이 이 값보다 낮으면 자동 삭제</label>
+                        <div><input id="auto-delete-threshold" type="number" min="0" step="1" value="0"><span>포켓코인 / 초</span></div>
                     </div>
                 </div>
                 <!-- SFX Volume -->
@@ -479,7 +518,7 @@
                     </div>
                 </div>
                 <div class="inv-detail-actions">
-                    <button class="inv-action-btn" id="inv-release-btn">놓아주기</button>
+                    <button class="inv-action-btn delete" id="inv-release-btn">삭제</button>
                     <button class="inv-action-btn cancel" id="inv-cancel-btn">취소</button>
                 </div>
             </div>
@@ -515,6 +554,7 @@
             </form>
             <div class="achievement-claim-all">
                 <div id="achievement-claim-status" role="status" aria-live="polite">완료한 업적 보상을 한 번에 받을 수 있습니다.</div>
+                <button id="grant-starting-coins-btn" type="button" class="inv-action-btn">990,000 포켓코인 지급</button>
                 <button id="claim-all-achievements-btn" type="button" class="inv-action-btn">모든 업적 보상 받기</button>
             </div>
         </div>
