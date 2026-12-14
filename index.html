@@ -11,6 +11,7 @@
     <header class="top-bar">
         <div class="top-bar-left">
             <span class="game-title">Pokémon RNG</span>
+            <span class="trainer-title-badge" id="trainer-title-badge" hidden></span>
         </div>
         <div class="top-bar-right">
             <div class="area-display" id="area-display-btn" title="클릭 시 즉시 다음 지역으로 변경">
@@ -66,6 +67,10 @@
             <span class="side-icon">🏟️</span>
             <span class="side-label">체육관</span>
         </button>
+        <button class="side-menu-btn achievements-btn" id="achievements-btn">
+            <span class="side-icon">🏅</span>
+            <span class="side-label">업적</span>
+        </button>
         <button class="side-menu-btn research-btn" id="research-btn">
             <span class="side-icon">🧪</span>
             <span class="side-label">연구소</span>
@@ -90,8 +95,9 @@
         <!-- Arena Background Backdrop -->
         <div class="arena-bg-layer" id="arena-bg-layer"></div>
 
-        <!-- Roll Result Display -->
-        <section class="roll-display">
+        <!-- Roll Result Display Slots -->
+        <div class="roll-slots-container" id="roll-slots-container">
+        <section class="roll-display" data-roll-slot="0">
             <!-- Stage Area (Ball & Animated Pokemon share this space) -->
             <div class="stage-container" id="stage-container">
                 <!-- Arena Platform Layer (Placed under the Pokeball/Pokemon) -->
@@ -159,6 +165,7 @@
                 </div>
             </div>
         </section>
+        </div>
 
         <!-- Roll Controls -->
         <section class="roll-controls">
@@ -303,6 +310,34 @@
                 </div>
             </div>
         </div>
+    </div>
+
+    <!-- Achievements UI Preview -->
+    <div id="achievements-panel" class="overlay-panel achievements-overlay">
+        <section class="achievement-panel-content">
+            <header class="achievement-header">
+                <div>
+                    <span class="achievement-eyebrow">TRAINER MILESTONES</span>
+                    <h2>업적</h2>
+                    <p>도전 과제를 완료하고 새로운 보상을 확인하세요.</p>
+                </div>
+                <button class="close-panel achievement-close" type="button" aria-label="업적 창 닫기">&times;</button>
+            </header>
+            <div class="achievement-preview-note"><span>안내</span> 진행도는 자동 저장됩니다. J·S·B 메뉴의 버튼은 조건과 관계없이 모든 업적 보상을 지급합니다.</div>
+            <div class="achievement-overview">
+                <div class="achievement-overview-copy"><span>완료한 업적</span><strong>0 <small>/ 41</small></strong></div>
+                <div class="achievement-overview-track"><span style="width:0%"></span></div>
+                <div class="achievement-overview-foot"><span>진행도 자동 기록</span><b>J·S·B에서 전체 보상 수령 가능</b></div>
+            </div>
+            <nav class="achievement-filters" aria-label="업적 분류">
+                <button class="achievement-filter active" data-achievement-filter="pokedex">도감 <span>34</span></button>
+                <button class="achievement-filter" data-achievement-filter="roll">뽑기 <span>7</span></button>
+                <button class="achievement-filter" data-achievement-filter="gym">체육관 <span>6</span></button>
+                <button class="achievement-filter" data-achievement-filter="special">특별 <span>0</span></button>
+            </nav>
+            <div class="achievement-list" id="achievement-list"></div>
+            <div class="achievement-empty" id="achievement-empty" hidden>이 탭의 업적은 다음 단계에서 추가할 예정입니다.</div>
+        </section>
     </div>
 
     <!-- Workspace Select Modal -->
@@ -478,6 +513,10 @@
                     <button type="submit" class="inv-action-btn">다음 뽑기에 지정</button>
                 </div>
             </form>
+            <div class="achievement-claim-all">
+                <div id="achievement-claim-status" role="status" aria-live="polite">완료한 업적 보상을 한 번에 받을 수 있습니다.</div>
+                <button id="claim-all-achievements-btn" type="button" class="inv-action-btn">모든 업적 보상 받기</button>
+            </div>
         </div>
     </div>
 

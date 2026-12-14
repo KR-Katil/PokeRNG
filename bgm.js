@@ -6,6 +6,13 @@ let bgmCurrentId = null;       // Currently playing arena id
 let bgmVolume = 0.5;           // 0.0 ~ 1.0
 let sfxVolume = 0.8;           // 0.0 ~ 1.0  (reserved for future SFX)
 let bgmFadeTimer = null;
+let dynamaxAudio = null;
+let dynamaxSegmentStart = 0;
+let dynamaxSegmentEnd = null;
+let dynamaxLoopSegment = false;
+let dynamaxHoldAtEnd = false;
+let dynamaxPlayToTrackEnd = false;
+let pendingArenaBgm = null;
 
 const BGM_FADE_DURATION = 800; // ms
 const BGM_FADE_STEPS = 20;
@@ -13,6 +20,7 @@ const BGM_FADE_STEPS = 20;
 function setBgmVolume(vol) {
     bgmVolume = Math.max(0, Math.min(1, vol));
     if (bgmAudio) bgmAudio.volume = bgmVolume;
+    if (dynamaxAudio) dynamaxAudio.volume = bgmVolume;
     localStorage.setItem('bgmVolume', bgmVolume);
     // Sync slider if visible
     const slider = document.getElementById('bgm-volume-slider');
@@ -50,6 +58,11 @@ function _fadeBgm(audio, fromVol, toVol, duration, onComplete) {
 }
 
 function playBgm(arenaId, bgmFile) {
+    if (dynamaxAudio && !dynamaxAudio.paused) {
+        bgmCurrentId = arenaId;
+        pendingArenaBgm = { arenaId, bgmFile };
+        return;
+    }
     // Don't restart the same track
     if (bgmCurrentId === arenaId && bgmAudio && !bgmAudio.paused) return;
 
@@ -67,6 +80,76 @@ function playBgm(arenaId, bgmFile) {
     } else {
         bgmCurrentId = arenaId;
         _startNewBgm(src);
+    }
+}
+
+function playDynamaxBgmFrom(startSeconds, loopSegment = false, segmentLength = 16, holdAtEnd = false, playToTrackEnd = false) {
+    if (bgmFadeTimer) {
+        clearInterval(bgmFadeTimer);
+        bgmFadeTimer = null;
+    }
+    if (bgmAudio && !bgmAudio.paused) {
+        bgmAudio.pause();
+        bgmAudio.volume = bgmVolume;
+    }
+    if (!dynamaxAudio) {
+        dynamaxAudio = new Audio('asset/bgm/battle_galar_gym.mp3');
+        dynamaxAudio.volume = bgmVolume;
+        dynamaxAudio.addEventListener('loadedmetadata', () => {
+            dynamaxAudio.currentTime = dynamaxSegmentStart;
+            dynamaxAudio.play().catch(() => {});
+        });
+        dynamaxAudio.addEventListener('timeupdate', () => {
+            if (dynamaxSegmentEnd == null || dynamaxAudio.currentTime < dynamaxSegmentEnd) return;
+            if (dynamaxLoopSegment && dynamaxAudio.duration > dynamaxSegmentStart) {
+                dynamaxAudio.currentTime = dynamaxSegmentStart;
+            } else if (dynamaxHoldAtEnd) {
+                dynamaxAudio.pause();
+                dynamaxSegmentEnd = null;
+            } else {
+                stopDynamaxBgm();
+            }
+        });
+        dynamaxAudio.addEventListener('ended', () => {
+            if (dynamaxLoopSegment && dynamaxAudio.duration > dynamaxSegmentStart) {
+                dynamaxAudio.currentTime = dynamaxSegmentStart;
+                dynamaxAudio.play().catch(() => {});
+            } else if (dynamaxHoldAtEnd) {
+                dynamaxAudio.pause();
+                dynamaxSegmentEnd = null;
+            } else {
+                stopDynamaxBgm();
+            }
+        });
+    }
+    dynamaxSegmentStart = Math.max(0, Number(startSeconds) || 0);
+    dynamaxLoopSegment = !!loopSegment;
+    dynamaxHoldAtEnd = !!holdAtEnd;
+    dynamaxPlayToTrackEnd = !!playToTrackEnd;
+    dynamaxSegmentEnd = (loopSegment || playToTrackEnd) ? dynamaxAudio.duration : dynamaxSegmentStart + (Number(segmentLength) || 16);
+    dynamaxAudio.currentTime = dynamaxSegmentStart;
+    dynamaxAudio.volume = bgmVolume;
+    dynamaxAudio.play().catch(() => {
+        document.addEventListener('click', () => dynamaxAudio && dynamaxAudio.play().catch(() => {}), { once: true });
+    });
+}
+
+function stopDynamaxBgm() {
+    if (dynamaxAudio) {
+        dynamaxAudio.pause();
+        dynamaxAudio.currentTime = 0;
+    }
+    dynamaxSegmentEnd = null;
+    dynamaxLoopSegment = false;
+    dynamaxHoldAtEnd = false;
+    dynamaxPlayToTrackEnd = false;
+    if (pendingArenaBgm) {
+        const next = pendingArenaBgm;
+        pendingArenaBgm = null;
+        bgmCurrentId = null;
+        playBgm(next.arenaId, next.bgmFile);
+    } else if (bgmAudio) {
+        bgmAudio.play().catch(() => {});
     }
 }
 

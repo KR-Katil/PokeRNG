@@ -19,6 +19,11 @@ let hasShinyCharm = false; // 빛나는 부적 보유 여부
 let forceNextShiny = false; // 치트: 다음 롤 확정 이로치 여부
 let cheatKeyBuffer = []; // 's', 'h', 'i' 연속 입력 감지용 버퍼
 let forcedNextPokemonSelection = null; // 지정한 포켓몬·폼·성별을 다음 뽑기에 한 번만 사용
+let achievementProgress = {};
+let claimedAchievementIds = new Set();
+let achievementStats = { legendaryObtained: 0, mythicalObtained: 0, shinyObtained: 0, shinyLegendaryObtained: 0, shinyMythicalObtained: 0, gymPlacements: 0, lifetimeCoinsEarned: 0, gigantamaxCharizardUses: 0 };
+let achievementFlags = new Set();
+let activeAchievementCategory = 'pokedex';
 
 const POKEMON_FORM_VARIANTS_BY_ID = new Map();
 const POKEMON_FORM_VARIANT_BY_KEY = new Map();
@@ -117,12 +122,14 @@ const tierAnnounceTitle = document.getElementById('tier-announce-title');
 
 let animInterval = null; // Canvas frame animation interval
 let animGeneration = 0;  // Race condition guard: increments on each new animation request
+const pokemonAnimationStateByCanvas = new WeakMap();
 
 const resultBall = document.getElementById('result-ball');
 const resultType = document.getElementById('result-type');
 const resultTier = document.getElementById('result-tier');
 const resultPokemon = document.getElementById('result-pokemon');
 const resultGender = document.getElementById('result-gender');
+const rollSlotsContainer = document.getElementById('roll-slots-container');
 
 // Overlay Panels
 const inventoryBtn = document.getElementById('inventory-btn');
@@ -130,12 +137,14 @@ const collectionBtn = document.getElementById('collection-btn');
 const workspaceBtn = document.getElementById('workspace-btn');
 const researchBtn = document.getElementById('research-btn');
 const settingsBtn = document.getElementById('settings-btn');
+const achievementsBtn = document.getElementById('achievements-btn');
 
 const inventoryPanel = document.getElementById('inventory-panel');
 const collectionPanel = document.getElementById('collection-panel');
 const workspacePanel = document.getElementById('workspace-panel');
 const researchPanel = document.getElementById('research-panel');
 const settingsPanel = document.getElementById('settings-panel');
+const achievementsPanel = document.getElementById('achievements-panel');
 const workspaceSelectModal = document.getElementById('workspace-select-modal');
 const inventoryDetailModal = document.getElementById('inventory-detail-modal');
 
@@ -169,6 +178,8 @@ const forcedPokemonIdInput = document.getElementById('forced-pokemon-id');
 const forcedPokemonGenderSelect = document.getElementById('forced-pokemon-gender');
 const forcedPokemonFormSelect = document.getElementById('forced-pokemon-form-select');
 const forcedPokemonStatus = document.getElementById('forced-pokemon-status');
+const claimAllAchievementsBtn = document.getElementById('claim-all-achievements-btn');
+const achievementClaimStatus = document.getElementById('achievement-claim-status');
 
 let detailAnimInterval = null; // Detail modal canvas animation interval
 
@@ -503,28 +514,42 @@ function handleInventoryIconError(iconImg, item) {
 }
 
 // 3. Play Animated Pokemon on Canvas (Instant from POKEMON_ATLAS / MEGA_ANIM_ATLAS, zero CORS issues)
-function playPokemonAnimation(pokemon, isShiny, gender, isMega = false, megaSprite = null, formSprite = null) {
-    if (animInterval) {
+function playPokemonAnimation(pokemon, isShiny, gender, isMega = false, megaSprite = null, formSprite = null, targetCanvas = pokemonCanvas, targetSprite = pokemonSprite) {
+    if (!targetCanvas || !targetSprite) return;
+    const isPrimaryCanvas = targetCanvas === pokemonCanvas;
+    let animationState = pokemonAnimationStateByCanvas.get(targetCanvas);
+    if (!animationState) {
+        animationState = { generation: 0, interval: null };
+        pokemonAnimationStateByCanvas.set(targetCanvas, animationState);
+    }
+    if (isPrimaryCanvas && animInterval) {
         clearInterval(animInterval);
         animInterval = null;
+    } else if (animationState.interval) {
+        clearInterval(animationState.interval);
+        animationState.interval = null;
     }
 
-    // Bump generation counter so any pending img.onload from previous calls becomes stale
-    const myGeneration = ++animGeneration;
+    const myGeneration = isPrimaryCanvas ? ++animGeneration : ++animationState.generation;
+    const ctx = targetCanvas.getContext('2d');
+    const startFrameLoop = (render, delay) => {
+        const interval = setInterval(render, delay);
+        if (isPrimaryCanvas) animInterval = interval;
+        else animationState.interval = interval;
+    };
 
     // Always use canvas, keep raw sprite sheet img hidden to avoid sheet mosaic glitches
-    pokemonSprite.style.display = 'none';
-    pokemonCanvas.style.display = 'block';
+    targetSprite.style.display = 'none';
+    targetCanvas.style.display = 'block';
 
     // Immediately clear the canvas so the previous pokemon's last frame doesn't linger
     // while the new sprite image is loading
-    pokemonCanvas.classList.remove('revealed');
-    const ctx = pokemonCanvas.getContext('2d');
-    ctx.clearRect(0, 0, pokemonCanvas.width, pokemonCanvas.height);
+    targetCanvas.classList.remove('revealed');
+    ctx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
     ctx.imageSmoothingEnabled = false;
 
     // Guard helper: returns true if this callback is now stale (a newer request has started)
-    function isStale() { return myGeneration !== animGeneration; }
+    function isStale() { return isPrimaryCanvas ? myGeneration !== animGeneration : myGeneration !== animationState.generation; }
 
     // Mega evolution animation handling
     if (isMega && megaSprite) {
@@ -537,8 +562,8 @@ function playPokemonAnimation(pokemon, isShiny, gender, isMega = false, megaSpri
             const sw = atlasData.s[0];
             const sh = atlasData.s[1];
             const frames = atlasData.f;
-            pokemonCanvas.width = sw;
-            pokemonCanvas.height = sh;
+            targetCanvas.width = sw;
+            targetCanvas.height = sh;
 
             const img = new Image();
             img.onload = () => {
@@ -551,8 +576,8 @@ function playPokemonAnimation(pokemon, isShiny, gender, isMega = false, megaSpri
                     frameIdx = (frameIdx + 1) % frames.length;
                 }
                 renderMegaFrame();
-                animInterval = setInterval(renderMegaFrame, 80);
-                pokemonCanvas.classList.add('revealed');
+                startFrameLoop(renderMegaFrame, 80);
+                targetCanvas.classList.add('revealed');
             };
             img.onerror = () => {
                 if (isStale()) return;
@@ -565,11 +590,11 @@ function playPokemonAnimation(pokemon, isShiny, gender, isMega = false, megaSpri
             const img = new Image();
             img.onload = () => {
                 if (isStale()) return;
-                pokemonCanvas.width = img.width || 64;
-                pokemonCanvas.height = img.height || 64;
-                ctx.clearRect(0, 0, pokemonCanvas.width, pokemonCanvas.height);
+                targetCanvas.width = img.width || 64;
+                targetCanvas.height = img.height || 64;
+                ctx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
                 ctx.drawImage(img, 0, 0);
-                pokemonCanvas.classList.add('revealed');
+                targetCanvas.classList.add('revealed');
             };
             img.onerror = () => {
                 if (isStale()) return;
@@ -630,8 +655,8 @@ function playPokemonAnimation(pokemon, isShiny, gender, isMega = false, megaSpri
             const sh = atlasData.s[1];
             const frames = atlasData.f;
 
-            pokemonCanvas.width = sw;
-            pokemonCanvas.height = sh;
+            targetCanvas.width = sw;
+            targetCanvas.height = sh;
 
             let frameIdx = 0;
             function renderFrame() {
@@ -650,15 +675,15 @@ function playPokemonAnimation(pokemon, isShiny, gender, isMega = false, megaSpri
             }
 
             renderFrame();
-            animInterval = setInterval(renderFrame, 80); // ~12.5 FPS smooth animation
+            startFrameLoop(renderFrame, 80); // ~12.5 FPS smooth animation
         } else {
             // Absolute fallback: draw single clipped frame if atlas missing
-            pokemonCanvas.width = 64;
-            pokemonCanvas.height = 64;
+            targetCanvas.width = 64;
+            targetCanvas.height = 64;
             ctx.clearRect(0, 0, 64, 64);
             ctx.drawImage(img, 0, 0, 64, 64, 0, 0, 64, 64);
         }
-        pokemonCanvas.classList.add('revealed');
+        targetCanvas.classList.add('revealed');
     };
 
     img.onerror = () => {
@@ -670,6 +695,21 @@ function playPokemonAnimation(pokemon, isShiny, gender, isMega = false, megaSpri
     };
 
     img.src = spriteUrl;
+}
+
+function stopPokemonAnimation(canvas = pokemonCanvas) {
+    if (!canvas) return;
+    if (canvas === pokemonCanvas) {
+        if (animInterval) clearInterval(animInterval);
+        animInterval = null;
+        animGeneration++;
+        return;
+    }
+    const state = pokemonAnimationStateByCanvas.get(canvas);
+    if (!state) return;
+    if (state.interval) clearInterval(state.interval);
+    state.interval = null;
+    state.generation++;
 }
 
 // --- 5-Stage RNG Logic ---
@@ -737,7 +777,7 @@ function executeRoll() {
         }
         console.log("✨ Guaranteed Shiny triggered!");
     } else {
-        const shinyThreshold = hasShinyCharm ? (1 / 1365) : (1 / 4096);
+        const shinyThreshold = (hasShinyCharm ? (1 / 1365) : (1 / 4096)) * getShinyChanceMultiplier();
         isShiny = Math.random() < shinyThreshold;
     }
 
@@ -847,21 +887,24 @@ function triggerTierCinematicEffects(tier) {
 }
 
 // --- Shiny Particles Effect (Pokemon Style Sparkles) ---
-function triggerShinyEffects() {
-    if (!shinyParticlesContainer || !shinyFlashOverlay) return;
+function triggerShinyEffects(slot = null) {
+    const particlesContainer = slot?.shinyParticles || shinyParticlesContainer;
+    const flashOverlay = slot?.shinyFlash || shinyFlashOverlay;
+    const canvas = slot?.canvas || pokemonCanvas;
+    if (!particlesContainer || !flashOverlay) return;
 
     // 1. Flash effect
-    shinyFlashOverlay.classList.remove('active');
-    void shinyFlashOverlay.offsetWidth; // trigger reflow
-    shinyFlashOverlay.classList.add('active');
+    flashOverlay.classList.remove('active');
+    void flashOverlay.offsetWidth; // trigger reflow
+    flashOverlay.classList.add('active');
 
     // 2. Shiny Glow on Canvas
-    if (pokemonCanvas) {
-        pokemonCanvas.classList.add('shiny-glow');
+    if (canvas) {
+        canvas.classList.add('shiny-glow');
     }
 
     // 3. Generate 16 spinning sparkle stars
-    shinyParticlesContainer.innerHTML = '';
+    particlesContainer.innerHTML = '';
     const starCount = 18;
 
     for (let i = 0; i < starCount; i++) {
@@ -886,7 +929,7 @@ function triggerShinyEffects() {
         star.style.setProperty('--ty-end', `${tyEnd}px`);
         star.style.animationDelay = `${(i * 35)}ms`;
 
-        shinyParticlesContainer.appendChild(star);
+        particlesContainer.appendChild(star);
     }
 }
 
@@ -899,125 +942,307 @@ function notifyGameStateChanged(immediate = false) {
 
 // --- Roll Animation & Presentation ---
 
+let rareRevealQueue = Promise.resolve();
+
+function getRollSlotElements(index = 0) {
+    const root = rollSlotsContainer?.querySelector(`[data-roll-slot="${index}"]`);
+    if (!root) return null;
+    const suffix = index === 0 ? '' : `-bonus-${index}`;
+    const byId = id => root.querySelector(`#${id}${suffix}`);
+    return {
+        index, root,
+        ballStage: root.querySelector('.ball-stage'),
+        ballImg: root.querySelector('.ball-img'),
+        pokemonReveal: root.querySelector('.pokemon-reveal'),
+        canvas: root.querySelector('.pokemon-canvas'),
+        sprite: root.querySelector('.pokemon-sprite'),
+        shinyBadge: root.querySelector('.shiny-badge'),
+        shinyFlash: root.querySelector('.shiny-flash-overlay'),
+        shinyParticles: root.querySelector('.shiny-particles-container'),
+        tierOverlay: root.querySelector('.tier-cinematic-overlay'),
+        tierParticles: root.querySelector('.tier-particles-container'),
+        tierBanner: root.querySelector('.tier-announcement-banner'),
+        resultBall: byId('result-ball'), resultType: byId('result-type'),
+        resultTier: byId('result-tier'), resultPokemon: byId('result-pokemon'), resultGender: byId('result-gender')
+    };
+}
+
+function resetRollSlot(slot) {
+    if (!slot) return;
+    stopPokemonAnimation(slot.canvas);
+    slot.ballStage.style.display = 'flex';
+    slot.pokemonReveal.style.display = 'none';
+    slot.ballImg.className = 'ball-img';
+    slot.ballImg.src = 'asset/pokeball/pb.png';
+    slot.canvas.classList.remove('revealed', 'shiny-glow', 'glow-준전설', 'glow-패러독스', 'glow-환상', 'glow-초전설');
+    slot.sprite.classList.remove('revealed');
+    slot.shinyBadge.style.display = 'none';
+    slot.shinyFlash?.classList.remove('active');
+    if (slot.shinyParticles) slot.shinyParticles.replaceChildren();
+    if (slot.tierOverlay) slot.tierOverlay.className = 'tier-cinematic-overlay';
+    if (slot.tierParticles) slot.tierParticles.replaceChildren();
+    if (slot.tierBanner) slot.tierBanner.classList.remove('show');
+    slot.resultBall.textContent = '—';
+    slot.resultBall.style.color = '';
+    slot.resultType.replaceChildren();
+    slot.resultType.textContent = '—';
+    slot.resultType.className = 'info-value';
+    slot.resultTier.textContent = '—';
+    slot.resultTier.style.color = '';
+    slot.resultPokemon.textContent = '—';
+    slot.resultPokemon.style.color = '';
+    slot.resultGender.textContent = '—';
+    const ctx = slot.canvas.getContext('2d');
+    ctx.clearRect(0, 0, slot.canvas.width, slot.canvas.height);
+}
+
+function animateRollSlot(result, slot) {
+    return new Promise(resolve => {
+        slot.ballImg.src = `asset/pokeball/${result.ball.id}.png`;
+        slot.ballImg.className = 'ball-img shake';
+        slot.resultBall.textContent = `${result.ball.name} (${(result.ball.rate * 100).toFixed(1)}%)`;
+        slot.resultBall.style.color = '#fff';
+
+        if (slot.index === 0) {
+            setTimeout(() => { if (isRolling && typeof playSfx === 'function') playSfx('pb_move'); }, 120);
+            setTimeout(() => { if (isRolling && typeof playSfx === 'function') playSfx('pb_move'); }, 540);
+        }
+        setTimeout(() => { if (isRolling) renderPokemonTypeIcons(slot.resultType, result.type); }, 320);
+        setTimeout(() => {
+            if (!isRolling) return;
+            slot.resultTier.textContent = result.tier;
+            slot.resultTier.style.color = {
+                일반: 'var(--tier-일반)', 준전설: 'var(--tier-준전설)', 패러독스: 'var(--tier-패러독스)',
+                환상: 'var(--tier-환상)', 초전설: 'var(--tier-초전설)'
+            }[result.tier];
+        }, 680);
+
+        setTimeout(() => {
+            if (!isRolling) return resolve();
+            slot.ballImg.className = 'ball-img';
+            slot.ballImg.src = `asset/pokeball/${result.ball.id}_open.png`;
+            setTimeout(() => {
+                if (!isRolling) return resolve();
+                triggerReveal(result, slot).then(() => setTimeout(resolve, Math.round(900 * getRollCooldownMultiplier()))).catch(() => resolve());
+            }, 150);
+        }, 850);
+    });
+}
+
 function roll() {
     if (isRolling) return;
     isRolling = true;
     rollBtn.disabled = true;
     rollBtn.classList.add('rolling');
-    rollBtn.textContent = "ROLLING...";
+    rollBtn.textContent = 'ROLLING...';
 
-    // 1. Reset Display: Show ball stage, hide pokemon stage
-    ballStage.style.display = 'flex';
-    pokemonReveal.style.display = 'none';
-    pokemonCanvas.classList.remove('revealed');
-    pokemonCanvas.classList.remove('shiny-glow');
-    pokemonSprite.classList.remove('revealed');
-    shinyBadge.style.display = 'none';
-    resultPokemon.textContent = "???";
-    resultGender.textContent = "???";
+    syncRollDisplaySlots();
+    const slots = Array.from({ length: 1 + getAdditionalDrawSlotCount() }, (_, index) => getRollSlotElements(index));
+    slots.forEach(resetRollSlot);
+    const results = slots.map(() => executeRoll());
 
-    // Clean up shiny & tier cinematic effects
-    if (shinyFlashOverlay) shinyFlashOverlay.classList.remove('active');
-    if (shinyParticlesContainer) shinyParticlesContainer.innerHTML = '';
-    if (tierCinematicOverlay) tierCinematicOverlay.className = "tier-cinematic-overlay";
-    if (tierParticlesContainer) tierParticlesContainer.innerHTML = '';
-    if (tierAnnouncementBanner) tierAnnouncementBanner.classList.remove('show');
-    if (pokemonCanvas) {
-        pokemonCanvas.classList.remove('glow-준전설', 'glow-패러독스', 'glow-환상', 'glow-초전설');
-    }
-
-    // Clear canvas and stop ongoing animation
-    if (pokemonCanvas) {
-        const ctx = pokemonCanvas.getContext('2d');
-        ctx.clearRect(0, 0, pokemonCanvas.width, pokemonCanvas.height);
-    }
-    if (animInterval) {
-        clearInterval(animInterval);
-        animInterval = null;
-    }
-
-    // 2. Pre-execute 5-Stage RNG
-    const result = executeRoll();
-
-    // 3. Step 1: Show selected Ball & Shake
-    ballImg.src = `asset/pokeball/${result.ball.id}.png`;
-    ballImg.className = "ball-img shake";
-    resultBall.textContent = `${result.ball.name} (${(result.ball.rate * 100).toFixed(1)}%)`;
-    resultBall.style.color = "#fff";
-
-    // 흔들림 효과음 1차 (pb_move)
-    setTimeout(() => {
-        if (!isRolling) return;
-        if (typeof playSfx === 'function') playSfx('pb_move');
-    }, 120);
-
-    // Step 2: Reveal Type
-    setTimeout(() => {
-        if (!isRolling) return;
-        renderPokemonTypeIcons(resultType, result.type);
-    }, 320);
-
-    // 흔들림 효과음 2차 (pb_move)
-    setTimeout(() => {
-        if (!isRolling) return;
-        if (typeof playSfx === 'function') playSfx('pb_move');
-    }, 540);
-
-    // Step 3: Reveal Tier
-    setTimeout(() => {
-        if (!isRolling) return;
-        resultTier.textContent = result.tier;
-        const tierColor = {
-            "일반": "var(--tier-일반)",
-            "준전설": "var(--tier-준전설)",
-            "패러독스": "var(--tier-패러독스)",
-            "환상": "var(--tier-환상)",
-            "초전설": "var(--tier-초전설)"
-        }[result.tier];
-        resultTier.style.color = tierColor;
-    }, 680);
-
-    // 4. Ball Opening Animation & Pokemon Reveal
-    setTimeout(() => {
-        if (!isRolling) return;
-        ballImg.className = "ball-img";
-        ballImg.src = `asset/pokeball/${result.ball.id}_open.png`;
-
-        // Wait a tiny moment after ball opens, then reveal animated Pokemon
-        setTimeout(() => {
-            if (!isRolling) return;
-            triggerReveal(result);
-        }, 150);
-
-    }, 850);
+    Promise.all(results.map((result, index) => animateRollSlot(result, slots[index]))).then(() => {
+        refreshAchievementProgress();
+        isRolling = false;
+        rollBtn.disabled = false;
+        rollBtn.classList.remove('rolling');
+        rollBtn.textContent = 'ROLL';
+        if (isAutoRollActive) setTimeout(roll, Math.round(850 * getRollCooldownMultiplier()));
+    });
 }
 
-function triggerReveal(result) {
+function triggerReveal(result, slot = getRollSlotElements(0)) {
+    const rareTiers = new Set(['초전설', '준전설', '패러독스', '환상']);
+    if (!rareTiers.has(result.tier)) {
+        showPokemonReveal(result, slot);
+        return Promise.resolve();
+    }
+    const revealPromise = rareRevealQueue.catch(() => {}).then(() => playRarePokemonReveal(result, slot)).then(() => showPokemonReveal(result, slot));
+    rareRevealQueue = revealPromise.catch(() => {});
+    return revealPromise;
+}
+
+const RARE_POKEMON_MUSIC = {
+    144: ['battle_legendary_kanto', 52, 60], 145: ['battle_legendary_kanto', 52, 60],
+    146: ['battle_legendary_kanto', 52, 60], 150: ['battle_legendary_kanto', 52, 60],
+    151: ['battle_legendary_mew', 12, 22],
+    243: ['battle_legendary_raikou', 78, 88], 244: ['battle_legendary_entei', 72, null],
+    245: ['battle_legendary_suicune', 78, 88], 249: ['battle_legendary_lugia', 20, 30],
+    250: ['battle_legendary_ho_oh', 50, 60],
+    377: ['battle_legendary_regis_g5', 20, 30], 378: ['battle_legendary_regis_g5', 20, 30],
+    379: ['battle_legendary_regis_g5', 20, 30], 382: ['battle_legendary_gro_kyo', 0, 20],
+    383: ['battle_legendary_gro_kyo', 0, 20], 384: ['battle_legendary_rayquaza', 0, 20],
+    380: ['battle_legendary_unova', 0, 8], 381: ['battle_legendary_unova', 0, 8],
+    480: ['battle_legendary_lake_trio', 68, 80], 481: ['battle_legendary_lake_trio', 68, 80],
+    482: ['battle_legendary_lake_trio', 68, 80], 483: ['battle_legendary_dia_pal', 122, 140],
+    484: ['battle_legendary_dia_pal', 122, 140], 487: ['battle_legendary_giratina', 0, 11],
+    485: ['battle_legendary_sinnoh', 0, 13], 488: ['battle_legendary_sinnoh', 0, 13],
+    486: ['battle_legendary_regis_g6', 20, 30],
+    638: ['battle_legendary_unova', 0, 8], 639: ['battle_legendary_unova', 0, 8],
+    640: ['battle_legendary_unova', 0, 8], 641: ['battle_legendary_unova', 0, 8],
+    642: ['battle_legendary_unova', 0, 8], 645: ['battle_legendary_unova', 0, 8],
+    643: ['battle_legendary_res_zek', 0, 18], 644: ['battle_legendary_res_zek', 0, 18],
+    646: ['battle_legendary_kyurem', 0, 18],
+    716: ['battle_legendary_xern_yvel', 5, 15], 717: ['battle_legendary_xern_yvel', 5, 15],
+    718: ['battle_legendary_xern_yvel', 5, 15]
+};
+
+function playRarePokemonMusic(pokemonId, onFinale) {
+    const segment = RARE_POKEMON_MUSIC[pokemonId];
+    if (!segment) return Promise.resolve(false);
+    return new Promise(resolve => {
+        let settled = false;
+        const audio = new Audio(`asset/bgm/${segment[0]}.mp3`);
+        const previousBgm = typeof bgmAudio !== 'undefined' ? bgmAudio : null;
+        if (previousBgm && !previousBgm.paused) previousBgm.pause();
+        audio.volume = typeof bgmVolume === 'number' ? bgmVolume : .5;
+        let endTimer = null;
+        let finaleTimer = null;
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            if (endTimer) clearInterval(endTimer);
+            if (finaleTimer) clearTimeout(finaleTimer);
+            audio.pause();
+            if (previousBgm && previousBgm.paused) previousBgm.play().catch(() => {});
+            resolve(true);
+        };
+        audio.addEventListener('loadedmetadata', () => {
+            const clipLength = segment[2] == null ? Math.max(0, audio.duration - segment[1]) : segment[2] - segment[1];
+            finaleTimer = setTimeout(onFinale, Math.max(0, clipLength - 2.7) * 1000);
+            audio.currentTime = segment[1];
+            audio.play().catch(finish);
+            if (segment[2] != null) {
+                endTimer = setInterval(() => {
+                    if (audio.currentTime >= segment[2]) finish();
+                }, 40);
+                setTimeout(finish, Math.max(1000, (segment[2] - segment[1] + 2) * 1000));
+            }
+        }, { once: true });
+        audio.onended = finish;
+        audio.onerror = finish;
+        setTimeout(finish, segment[2] == null ? 90000 : Math.max(5000, (segment[2] - segment[1] + 5) * 1000));
+    });
+}
+
+function playRarePokemonReveal(result, slot = getRollSlotElements(0)) {
+    return new Promise(resolve => {
+        const overlay = document.createElement('div');
+        overlay.className = 'rare-reveal-cinematic';
+        const halo = document.createElement('div');
+        halo.className = 'rare-reveal-halo';
+        const star = document.createElement('div');
+        star.className = 'rare-reveal-star';
+        const colors = result.type.map(type => TYPE_COLORS[type] || '#ffffff');
+        const mixedColor = colors.length > 1 ? blendRevealColors(colors[0], colors[1]) : (colors[0] || '#ffffff');
+        star.style.setProperty('--star-color', mixedColor);
+        halo.style.setProperty('--star-color', mixedColor);
+        overlay.append(halo, star);
+        document.body.appendChild(overlay);
+        overlay.classList.add('blackout');
+        slot.ballStage.style.display = 'none';
+        slot.pokemonReveal.style.display = 'none';
+
+        let spinStartedAt = 0;
+        let cryAudio = null;
+        let finaleStarted = false;
+        const beginFinale = () => {
+            if (finaleStarted) return;
+            finaleStarted = true;
+            const spinAngle = spinStartedAt ? ((performance.now() - spinStartedAt) / 8000 * 360) % 360 : 0;
+            star.style.setProperty('--star-angle', `${spinAngle}deg`);
+            overlay.classList.add('star-grow');
+            setTimeout(() => overlay.classList.add('white-flash'), 1450);
+            setTimeout(() => {
+                const cryKey = result.formSprite || String(result.pokemon.id);
+                cryAudio = new Audio(`asset/cry/${cryKey}.m4a`);
+                cryAudio.onerror = () => {
+                    if (cryKey !== String(result.pokemon.id)) {
+                        cryAudio.src = `asset/cry/${result.pokemon.id}.m4a`;
+                        cryAudio.play().catch(() => {});
+                    }
+                };
+                cryAudio.play().catch(() => {
+                    if (cryKey !== String(result.pokemon.id)) {
+                        cryAudio.src = `asset/cry/${result.pokemon.id}.m4a`;
+                        cryAudio.play().catch(() => {});
+                    }
+                });
+            }, 1650);
+        };
+        setTimeout(() => {
+            spinStartedAt = performance.now();
+            overlay.classList.add('star-spin');
+        }, 250);
+        playRarePokemonMusic(result.pokemon.id, beginFinale).then(hasMusic => {
+            if (!hasMusic) {
+                setTimeout(beginFinale, 1700);
+                setTimeout(() => {
+                    if (cryAudio) cryAudio.pause();
+                    overlay.remove();
+                    resolve();
+                }, 4700);
+                return;
+            }
+            beginFinale();
+            if (cryAudio) cryAudio.pause();
+            overlay.classList.add('fade-out');
+            setTimeout(() => {
+                overlay.remove();
+                resolve();
+            }, 180);
+        });
+    });
+}
+
+function blendRevealColors(colorA, colorB) {
+    const toChannels = color => {
+        const hex = String(color).replace('#', '');
+        return [0, 2, 4].map(offset => parseInt(hex.slice(offset, offset + 2), 16) || 0);
+    };
+    const a = toChannels(colorA);
+    const b = toChannels(colorB);
+    return `#${a.map((channel, index) => Math.round((channel + b[index]) / 2).toString(16).padStart(2, '0')).join('')}`;
+}
+
+function showPokemonReveal(result, slot = getRollSlotElements(0)) {
     // 뽑기 결과가 나왔을 때 pb_rel 사운드 출력
     if (typeof playSfx === 'function') playSfx('pb_rel');
 
     // Switch stages: Hide ball, Show pokemon stage
-    ballStage.style.display = 'none';
-    pokemonReveal.style.display = 'flex';
+    slot.ballStage.style.display = 'none';
+    slot.pokemonReveal.style.display = 'flex';
 
     const genderKey = result.gender.includes("암컷") ? "female" : "male";
-    playPokemonAnimation(result.pokemon, result.isShiny, genderKey, false, null, result.formSprite);
+    playPokemonAnimation(result.pokemon, result.isShiny, genderKey, false, null, result.formSprite, slot.canvas, slot.sprite);
     
     // 이로치 연출 & 배지
     if (result.isShiny) {
-        shinyBadge.style.display = 'inline-block';
-        triggerShinyEffects();
+        slot.shinyBadge.style.display = 'inline-block';
+        triggerShinyEffects(slot);
     }
 
     // 희귀 등급 특별 시네마틱 연출
     if (result.tier === "준전설" || result.tier === "패러독스" || result.tier === "환상" || result.tier === "초전설") {
-        triggerTierCinematicEffects(result.tier);
+        if (slot.index === 0) {
+            triggerTierCinematicEffects(result.tier);
+        } else {
+            slot.canvas.classList.add(`glow-${result.tier}`);
+            const tag = slot.tierBanner?.querySelector('.tier-announce-tag');
+            const title = slot.tierBanner?.querySelector('.tier-announce-title');
+            if (tag) tag.textContent = result.tier;
+            if (title) title.textContent = `${result.tier} 포켓몬 출현!`;
+            if (slot.tierBanner) {
+                slot.tierBanner.className = `tier-announcement-banner tier-${result.tier} show`;
+                setTimeout(() => slot.tierBanner.classList.remove('show'), 2600);
+            }
+        }
     }
 
     // 정보창 갱신
-    resultPokemon.textContent = `#${result.pokemon.id} ${getInventoryPokemonName(result)}`;
-    resultPokemon.style.color = result.isShiny ? "#ffd700" : "var(--text-primary)";
-    resultGender.textContent = result.gender;
+    slot.resultPokemon.textContent = `#${result.pokemon.id} ${getInventoryPokemonName(result)}`;
+    slot.resultPokemon.style.color = result.isShiny ? "#ffd700" : "var(--text-primary)";
+    slot.resultGender.textContent = result.gender;
 
     // 통계 업데이트
     totalRolls++;
@@ -1026,24 +1251,13 @@ function triggerReveal(result) {
     // 인벤토리에 추가 & 도감 등록
     inventory.push(result);
     pokedexDiscovered.add(result.pokemon.id);
+    recordPokemonAchievementEvents(result);
+    refreshAchievementProgress(false);
 
     // UI 동기화
     updateInventoryUI();
     updatePokedexStats();
     notifyGameStateChanged(false);
-
-    // 롤 상태 해제 (포켓몬을 확인할 수 있도록 딜레이 증가)
-    setTimeout(() => {
-        isRolling = false;
-        rollBtn.disabled = false;
-        rollBtn.classList.remove('rolling');
-        rollBtn.textContent = "ROLL";
-
-        // Auto Roll 연동 (다음 뽑기까지의 딜레이도 여유 있게 증가)
-        if (isAutoRollActive) {
-            setTimeout(roll, 850);
-        }
-    }, 900);
 }
 
 // --- Auto Roll ---
@@ -1071,7 +1285,7 @@ function sortInventoryItems(items, mode) {
             case 'oldest': return -orderDifference;
             case 'dex-asc': return (a.pokemon.id - b.pokemon.id) || orderDifference;
             case 'dex-desc': return (b.pokemon.id - a.pokemon.id) || orderDifference;
-            case 'income': return ((b.income || 0) - (a.income || 0)) || orderDifference;
+            case 'income': return (getEffectivePokemonIncome(b) - getEffectivePokemonIncome(a)) || orderDifference;
             case 'newest':
             default: return orderDifference;
         }
@@ -1296,7 +1510,7 @@ function openInventoryDetail(item) {
 
     invDetailName.textContent = `#${item.pokemon.id} ${getInventoryPokemonName(item)} ${item.isShiny ? '⭐' : ''}`;
     invDetailType.textContent = `타입: ${item.pokemon.types.join(' / ')}`;
-    invDetailTier.textContent = `등급: ${item.tier} (수익: +${item.income}/s)`;
+    invDetailTier.textContent = `등급: ${item.tier} (수익: +${getEffectivePokemonIncome(item)}/s)`;
     invDetailGender.textContent = `성별: ${item.gender}`;
 
     inventoryDetailModal.classList.add('active');
@@ -1399,36 +1613,72 @@ function renderPokedex() {
 
 // --- Workspace (작업실) Logic ---
 
+function finishLabGigantamax(now = Date.now()) {
+    if (!labGigantamax) return;
+    const completed = labGigantamax;
+    if (completed.originalItem) {
+        completed.originalItem.isWorking = false;
+        if (completed.originalItem.pokemon?.id === 6) completed.originalItem.hasGigantamaxed = true;
+        completed.originalItem.gigantamaxCooldownUntil = now + 10 * 60 * 1000;
+        if (!inventory.some(item => item.uid === completed.originalItem.uid)) inventory.push(completed.originalItem);
+    }
+    labGigantamax = null;
+    document.body.classList.remove('daisp-gigantamax-active');
+    if (typeof stopDynamaxBgm === 'function') stopDynamaxBgm();
+    updateInventoryUI();
+    updateWorkspaceUI();
+    if (researchPanel && researchPanel.classList.contains('active') && researchCurrentModule === 'daisp') {
+        renderResearchModule('daisp');
+        setResearchStatus(`${completed.name}의 다이맥스가 끝나 원본 포켓몬이 포켓몬박스로 돌아왔습니다. 10분 후 다시 사용할 수 있습니다.`);
+    }
+    notifyGameStateChanged(true);
+}
+
 // Income Loop (1초마다 자동 수입)
 setInterval(() => {
     const now = Date.now();
     let currentIncome = 0;
     workspaceSlots.forEach(slotItem => {
         if (slotItem) {
-            currentIncome += slotItem.income || 0;
+            currentIncome += getEffectivePokemonIncome(slotItem);
         }
     });
 
-    if (labGigantamax && labGigantamax.expiresAt > now) currentIncome += labGigantamax.income || 1500;
-    if (labGigantamax && labGigantamax.expiresAt <= now && !labGigantamax.expired) {
-        labGigantamax.expired = true;
+    if (labGigantamax?.phase === 'transforming' && now >= labGigantamax.transformEndsAt) {
+        labGigantamax.phase = 'active';
+        document.body.classList.add('daisp-gigantamax-active');
+        if (typeof playDynamaxBgmFrom === 'function') playDynamaxBgmFrom(170, false, 0, false, true);
         if (researchPanel && researchPanel.classList.contains('active') && researchCurrentModule === 'daisp') {
             renderResearchModule('daisp');
-            setResearchStatus('다이스프의 30분 효과가 끝났습니다. 연구실 포켓코인은 더 이상 쌓이지 않습니다.');
+            const activeIncome = (labGigantamax.income || 1500)
+                * getAchievementIncomeMultiplier(labGigantamax.pokemon?.id || 0)
+                * getGlobalCoinIncomeMultiplier();
+            setResearchStatus(`${labGigantamax.name} 다이맥스 완료! 100초간 초당 ${activeIncome.toLocaleString()} 포켓코인을 벌어요.`);
         }
+        notifyGameStateChanged(true);
+    }
+    if (labGigantamax?.phase === 'active' && now >= labGigantamax.activeExpiresAt) finishLabGigantamax(now);
+    if (labGigantamax?.phase === 'active') {
+        currentIncome += (labGigantamax.income || 1500)
+            * getAchievementIncomeMultiplier(labGigantamax.pokemon?.id || 0)
+            * getGlobalCoinIncomeMultiplier();
     }
 
     if (currentIncome > 0) {
         pokeCoins += currentIncome;
+        achievementStats.lifetimeCoinsEarned = (Number(achievementStats.lifetimeCoinsEarned) || 0) + currentIncome;
         aShards = pokeCoins;
         if (pokeCoinsDisplay) pokeCoinsDisplay.textContent = pokeCoins.toLocaleString();
+        refreshAchievementProgress(false);
     }
 
-    if (labGigantamax && !labGigantamax.expired) {
+    if (labGigantamax) {
         const timerEl = document.getElementById('daisp-timer');
         if (timerEl) {
-            const seconds = Math.max(0, Math.ceil((labGigantamax.expiresAt - now) / 1000));
-            timerEl.textContent = `남은 시간 ${Math.floor(seconds / 60)}분 ${String(seconds % 60).padStart(2, '0')}초`;
+            const transforming = labGigantamax.phase === 'transforming';
+            const deadline = transforming ? labGigantamax.transformEndsAt : labGigantamax.activeExpiresAt;
+            const seconds = Math.max(0, Math.ceil((deadline - now) / 1000));
+            timerEl.textContent = `${transforming ? '다이맥스 연출' : '수익 종료까지'} ${Math.floor(seconds / 60)}분 ${String(seconds % 60).padStart(2, '0')}초`;
         }
     }
 }, 1000);
@@ -1436,8 +1686,9 @@ setInterval(() => {
 function updateWorkspaceUI() {
     let activeWorkers = 0;
     let totalIncome = 0;
+    syncWorkspaceSlots();
 
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < workspaceSlots.length; i++) {
         const item = workspaceSlots[i];
         const previewEl = document.getElementById(`ws-preview-${i}`);
         const nameEl = document.getElementById(`ws-name-${i}`);
@@ -1446,7 +1697,8 @@ function updateWorkspaceUI() {
 
         if (item) {
             activeWorkers++;
-            totalIncome += item.income || 0;
+            const effectiveIncome = getEffectivePokemonIncome(item);
+            totalIncome += effectiveIncome;
 
             previewEl.innerHTML = '';
             const img = document.createElement('img');
@@ -1456,7 +1708,7 @@ function updateWorkspaceUI() {
 
             nameEl.textContent = getInventoryPokemonName(item);
             nameEl.style.color = "var(--text-primary)";
-            rateEl.textContent = `+${item.income || 0}/s`;
+            rateEl.textContent = `+${effectiveIncome}/s`;
 
             btn.textContent = "해제";
             btn.classList.add('remove-mode');
@@ -1472,32 +1724,28 @@ function updateWorkspaceUI() {
     }
 
     workspaceIncomeVal.textContent = `+${totalIncome} / sec`;
-    workspaceWorkersVal.textContent = `${activeWorkers} / 5`;
+    workspaceWorkersVal.textContent = `${activeWorkers} / ${workspaceSlots.length}`;
 }
 
 // Workspace Buttons
-for (let i = 0; i < 5; i++) {
-    const btn = document.getElementById(`ws-btn-${i}`);
-    btn.addEventListener('click', () => {
-        if (workspaceSlots[i]) {
-            // Remove from Workspace
-            const removed = workspaceSlots[i];
-            workspaceSlots[i] = null;
-
-            // Find in inventory and reset working state
-            const invItem = inventory.find(it => it.uid === removed.uid);
-            if (invItem) invItem.isWorking = false;
-
-            updateWorkspaceUI();
-            updateInventoryUI();
-            notifyGameStateChanged(false);
-        } else {
-            // Open Assign Modal
-            activeWorkspaceSlotIndex = i;
-            openWorkspaceSelectModal();
-        }
-    });
-}
+document.getElementById('workspace-grid')?.addEventListener('click', event => {
+    const btn = event.target.closest('.ws-assign-btn');
+    if (!btn) return;
+    const index = Number(btn.id.replace('ws-btn-', ''));
+    if (!Number.isInteger(index) || index < 0 || index >= workspaceSlots.length) return;
+    if (workspaceSlots[index]) {
+        const removed = workspaceSlots[index];
+        workspaceSlots[index] = null;
+        const invItem = inventory.find(it => it.uid === removed.uid);
+        if (invItem) invItem.isWorking = false;
+        updateWorkspaceUI();
+        updateInventoryUI();
+        notifyGameStateChanged(false);
+    } else {
+        activeWorkspaceSlotIndex = index;
+        openWorkspaceSelectModal();
+    }
+});
 
 function openWorkspaceSelectModal(playSound = true) {
     if (playSound && typeof playSfx === 'function') playSfx('menu_open');
@@ -1533,15 +1781,17 @@ function openWorkspaceSelectModal(playSound = true) {
 
             const nameLabel = document.createElement('span');
             nameLabel.className = 'inv-slot-name';
-            nameLabel.textContent = `${getInventoryPokemonName(item)} (+${item.income}/s)`;
+            nameLabel.textContent = `${getInventoryPokemonName(item)} (+${getEffectivePokemonIncome(item)}/s)`;
             slot.appendChild(nameLabel);
 
             slot.addEventListener('click', () => {
                 item.isWorking = true;
                 workspaceSlots[activeWorkspaceSlotIndex] = item;
+                achievementStats.gymPlacements = (Number(achievementStats.gymPlacements) || 0) + 1;
                 workspaceSelectModal.classList.remove('active');
                 updateWorkspaceUI();
                 updateInventoryUI();
+                refreshAchievementProgress(false);
                 notifyGameStateChanged(false);
             });
 
@@ -1562,6 +1812,7 @@ closeBtns.forEach(btn => {
         workspacePanel.classList.remove('active');
         researchPanel.classList.remove('active');
         settingsPanel.classList.remove('active');
+        achievementsPanel.classList.remove('active');
         workspaceSelectModal.classList.remove('active');
         forcedPokemonModal.classList.remove('active');
         if (researchPreviewInterval) clearInterval(researchPreviewInterval);
@@ -1624,6 +1875,517 @@ settingsBtn.addEventListener('click', (e) => {
     }
 });
 
+achievementsBtn.addEventListener('click', (e) => {
+    if (e) e._sfxPlayed = true;
+    if (typeof playSfx === 'function') playSfx('menu_open');
+    refreshAchievementProgress();
+    achievementsPanel.classList.add('active');
+});
+
+const regionAchievementSets = [
+    { region: '관동', generation: '1세대', generationId: 1, min: 1, max: 151, range: '1번 ~ 151번', total: 151, trainer: 75 },
+    { region: '성도', generation: '2세대', generationId: 2, min: 152, max: 251, range: '152번 ~ 251번', total: 100, trainer: 50 },
+    { region: '호연', generation: '3세대', generationId: 3, min: 252, max: 386, range: '252번 ~ 386번', total: 135, trainer: 68 },
+    { region: '신오', generation: '4세대', generationId: 4, min: 387, max: 493, range: '387번 ~ 493번', total: 107, trainer: 54 },
+    { region: '하나', generation: '5세대', generationId: 5, min: 494, max: 649, range: '494번 ~ 649번', total: 156, trainer: 78 },
+    { region: '칼로스', generation: '6세대', generationId: 6, min: 650, max: 721, range: '650번 ~ 721번', total: 72, trainer: 36 },
+    { region: '알로라', generation: '7세대', generationId: 7, min: 722, max: 809, range: '722번 ~ 809번', total: 88, trainer: 44 },
+    { region: '가라르', generation: '8세대', generationId: 8, min: 810, max: 898, range: '810번 ~ 898번', total: 89, trainer: 45 },
+    { region: '팔데아', generation: '9세대', generationId: 9, min: 906, max: 1025, range: '906번 ~ 1025번', total: 120, trainer: 60 }
+];
+
+const ACHIEVEMENTS = [
+    { id: 'dex.first-partner', tracker: 'newSpecies', category: 'pokedex', icon: '🌱', name: '첫 파트너', description: '네가 내게 처음 온 날', condition: '도감에 없는 새로운 포켓몬 뽑기', required: 1, reward: '1,000 포켓코인', rewardType: 'coins', rewardValue: 1000 },
+    { id: 'dex.pokemon-lover', tracker: 'newSpecies', category: 'pokedex', icon: '🤝', name: '포켓몬 애호가', description: '점점 많아지는 친구들', condition: '도감에 없는 새로운 포켓몬 뽑기', required: 10, reward: '10,000 포켓코인', rewardType: 'coins', rewardValue: 10000 },
+    { id: 'dex.collector', tracker: 'newSpecies', category: 'pokedex', icon: '📚', name: '포켓몬 수집가', description: '하나 하나 모두 소중한 존재', condition: '도감에 없는 새로운 포켓몬 뽑기', required: 100, reward: '100,000 포켓코인', rewardType: 'coins', rewardValue: 100000, rarity: 'rare' },
+    { id: 'dex.master', tracker: 'newSpecies', category: 'pokedex', icon: '👑', name: '포켓몬 마스터', description: '우리는 모두 친구', condition: '도감에 없는 새로운 포켓몬 뽑기', required: 1025, reward: '추가 몬스터볼 · 동시 뽑기 +1', rewardType: 'extraBall', rewardValue: 1, rarity: 'legendary' },
+    ...regionAchievementSets.flatMap(({ region, generation, generationId, min, max, range, total, trainer }) => {
+        const condition = `${generation} 포켓몬 (도감번호 ${range}) 잠금해제`;
+        return [
+            { id: `dex.gen${generationId}.visitor`, tracker: 'generation', generationId, min, max, category: 'pokedex', icon: '🧭', name: `${region}지방 방문자`, description: `${region}지방 포켓몬 한 마리를 획득하세요!`, condition, required: 1, reward: `${generation} 수익 +10% (누적 +10%)`, rewardType: 'generationIncome', rewardValue: .1 },
+            { id: `dex.gen${generationId}.trainer`, tracker: 'generation', generationId, min, max, category: 'pokedex', icon: '🗺️', name: `${region}지방 트레이너`, description: `${region}지방의 도감을 채우시려는군요!`, condition, required: trainer, reward: `${generation} 수익 +25% (누적 +35%)`, rewardType: 'generationIncome', rewardValue: .25, rarity: 'rare' },
+            { id: `dex.gen${generationId}.expert`, tracker: 'generation', generationId, min, max, category: 'pokedex', icon: '🏅', name: `${region}지방 전문가`, description: `${region}지방 포켓몬을 모두 모으시다니, 대단한데요?`, condition, required: total, reward: `${generation} 수익 +65% (누적 +100%)`, rewardType: 'generationIncome', rewardValue: .65, rarity: 'legendary' }
+        ];
+    }),
+    { id: 'dex.hisui.pioneer', tracker: 'hisui', category: 'pokedex', icon: '🏔️', name: '히스이지방 개척자', description: '히스이지방 포켓몬을 한 마리 만나보세요!', condition: '히스이 리전폼 또는 히스이 지방 신규 포켓몬 잠금해제', required: 1, reward: '히스이 포켓몬 수익 +20%', rewardType: 'hisuiIncome', rewardValue: .2 },
+    { id: 'dex.hisui.investigator', tracker: 'hisui', category: 'pokedex', icon: '🔎', name: '히스이지방 조사원', description: '히스이지방 도감을 직접 채워나가시는군요!', condition: '히스이 리전폼 또는 히스이 지방 신규 포켓몬 잠금해제', required: 12, reward: '히스이 포켓몬 수익 +50%', rewardType: 'hisuiIncome', rewardValue: .5, rarity: 'rare' },
+    { id: 'dex.hisui.researcher', tracker: 'hisui', category: 'pokedex', icon: '📜', name: '히스이지방 연구가', description: '히스이지방 포켓몬을 전부 기록하시다니, 대단한데요?', condition: '히스이 리전폼 또는 히스이 지방 신규 포켓몬 잠금해제', required: 24, reward: '히스이 포켓몬 수익 +130%', rewardType: 'hisuiIncome', rewardValue: 1.3, rarity: 'legendary' },
+    { id: 'roll.first', tracker: 'rolls', category: 'roll', icon: '🎲', name: '새출발', description: 'PokeRNG를 처음 플레이하세요.', condition: '포켓몬 뽑기', required: 1, reward: '1,000 포켓코인', rewardType: 'coins', rewardValue: 1000 },
+    { id: 'roll.player', tracker: 'rolls', category: 'roll', icon: '🧢', name: '플레이어', description: 'PokeRNG가 마음에 드셨나보네요.', condition: '포켓몬 뽑기', required: 100, reward: '뽑기 쿨타임 20% 감소', rewardType: 'rollCooldown', rewardValue: .2 },
+    { id: 'roll.rookie', tracker: 'rolls', category: 'roll', icon: '🥉', name: '루키 도전자', description: '당신의 여정은 계속됩니다.', condition: '포켓몬 뽑기', required: 1000, reward: '획득 코인량 +50%', rewardType: 'globalCoinIncome', rewardValue: .5, rarity: 'rare' },
+    { id: 'roll.challenger', tracker: 'rolls', category: 'roll', icon: '⚔️', name: '도전자', description: '전설의 포켓몬을 만나기 위하여!', condition: '포켓몬 뽑기', required: 10000, reward: '추가 몬스터볼 · 동시 뽑기 +1', rewardType: 'extraBall', rewardValue: 1, rarity: 'rare' },
+    { id: 'roll.elite-four', tracker: 'rolls', category: 'roll', icon: '🏆', name: '사천왕', description: '와우, 얼마나 많은 포켓몬을 원하는거에요?', condition: '포켓몬 뽑기', required: 100000, reward: '이로치 확률 2배', rewardType: 'shinyChance', rewardValue: 2, rarity: 'legendary' },
+    { id: 'roll.champion', tracker: 'rolls', category: 'roll', icon: '👑', name: '챔피언', description: '챔피언을 이길자 누가 있으랴.', condition: '포켓몬 뽑기', required: 1000000, reward: '💀', rewardType: 'displayOnly', rewardValue: '💀', rarity: 'legendary' },
+    { id: 'roll.arceus', tracker: 'rolls', category: 'roll', icon: '✨', name: '뭐?', description: '당신이 아르세우스군요?', condition: '포켓몬 뽑기', required: 100000000, reward: '특별 메세지', rewardType: 'specialMessage', rewardValue: '당신이 아르세우스군요?', rarity: 'legendary' },
+    { id: 'special.legendary-first', tracker: 'event', event: 'legendaryObtained', category: 'special', icon: '⚡', name: '전설', description: '당신의 첫 전설.', condition: '준전설 또는 초전설 포켓몬 획득', required: 1, reward: '체육관 배치 칸 +1', rewardType: 'gymSlot', rewardValue: 1, rarity: 'rare' },
+    { id: 'special.mythical-first', tracker: 'event', event: 'mythicalObtained', category: 'special', icon: '🌠', name: '환상', description: '환상적인 확률의 포켓몬', condition: '환상 포켓몬 획득', required: 1, reward: '체육관 배치 칸 +4', rewardType: 'gymSlot', rewardValue: 4, rarity: 'legendary' },
+    { id: 'special.shiny-first', tracker: 'event', event: 'shinyObtained', category: 'special', icon: '✦', name: '이로치', description: '색이 다른 포켓몬을 뽑으셨어요.', condition: '이로치 포켓몬 획득', required: 1, reward: '추가 몬스터볼 · 동시 뽑기 +1', rewardType: 'extraBall', rewardValue: 1, rarity: 'rare' },
+    { id: 'special.shiny-legendary', tracker: 'event', event: 'shinyLegendaryObtained', category: 'special', icon: '✨', name: '이로치 전설', description: '색이 다른 전설 포켓몬을 뽑으시다니, 복권이라도 사러 가야겠네요!', condition: '이로치 준전설 또는 초전설 포켓몬 획득', required: 1, reward: '획득 코인량 +100% · 뽑기 쿨타임 -50%', rewardType: 'combinedLegendaryBonus', rewardValue: 1, rarity: 'legendary' },
+    { id: 'special.shiny-mythical', tracker: 'event', event: 'shinyMythicalObtained', category: 'special', icon: '🌈', name: '이로치 환상', description: '와우... 로또라도 사야겠는걸요?', condition: '이로치 환상 포켓몬 획득', required: 1, reward: '이로치 확률 2배 · 추가 몬스터볼 +1', rewardType: 'combinedShinyBonus', rewardValue: 1, rarity: 'legendary' },
+    { id: 'special.kalos-bond', tracker: 'objectives', category: 'special', icon: '💧', name: '칼로스의 유대', description: '타입 상성은 트레이너와 포켓몬의 유대를 뛰어넘을 수 없었습니다.', condition: '지우개굴닌자와 메가나무킹 잠금해제', objectives: [{ type: 'form', pokemonId: 658, formSprite: '2658-ash', label: '지우개굴닌자 잠금해제' }, { type: 'flag', flag: 'mega:254', label: '메가나무킹 잠금해제' }], required: 2, reward: '지우개굴닌자 수익 500%', rewardType: 'pokemonIncome', rewardValue: 4, pokemonIds: [658], formSprites: ['2658-ash'], rarity: 'legendary' },
+    { id: 'special.alola-champion', tracker: 'objectives', category: 'special', icon: '🏝️', name: '알로라의 초대 챔피언', description: '알로라지방의 파트너들.', condition: '미션 목록의 포켓몬 모두 잠금해제', objectives: [{ type: 'species', pokemonId: 25, label: '피카츄 잠금해제' }, { type: 'species', pokemonId: 722, label: '나몰빼미 잠금해제' }, { type: 'form', pokemonId: 745, formSprite: '745-dusk', label: '루가루암(황혼의 모습) 잠금해제' }, { type: 'species', pokemonId: 727, label: '어흥염 잠금해제' }, { type: 'species', pokemonId: 809, label: '멜메탈 잠금해제' }, { type: 'species', pokemonId: 804, label: '아고용 잠금해제' }], required: 6, reward: '칭호 · 미션 포켓몬 수익 500%', rewardType: 'titlePokemonIncome', rewardValue: 4, title: '알로라의 초대 챔피언', pokemonIds: [25, 722, 745, 727, 809, 804], rarity: 'legendary' },
+    { id: 'special.world-champion', tracker: 'objectives', category: 'special', icon: '🏆', name: '포켓몬 월드 챔피언', description: '단델을 꺾은 자.', condition: '미션 목록의 포켓몬 모두 잠금해제', objectives: [{ type: 'species', pokemonId: 25, label: '피카츄 잠금해제' }, { type: 'species', pokemonId: 149, label: '망나뇽 잠금해제' }, { type: 'species', pokemonId: 94, label: '팬텀 잠금해제' }, { type: 'flag', flag: 'mega:448', label: '메가루카리오 잠금해제' }, { type: 'species', pokemonId: 83, label: '창파나이트 잠금해제' }, { type: 'species', pokemonId: 882, label: '어래곤 잠금해제' }], required: 6, reward: '칭호 · 미션 포켓몬 수익 500%', rewardType: 'titlePokemonIncome', rewardValue: 4, title: '포켓몬 월드 챔피언', pokemonIds: [25, 149, 94, 448, 83, 882], rarity: 'legendary' },
+    { id: 'special.sinnoh-champion', tracker: 'objectives', category: 'special', icon: '⛰️', name: '신오지방 챔피언', description: '포켓몬스터 DP 유저들의 악몽', condition: '미션 목록의 포켓몬 모두 잠금해제', objectives: [{ type: 'species', pokemonId: 442, label: '화강돌 잠금해제' }, { type: 'species', pokemonId: 407, label: '로즈레이드 잠금해제' }, { type: 'species', pokemonId: 468, label: '토게키스 잠금해제' }, { type: 'species', pokemonId: 448, label: '루카리오 잠금해제' }, { type: 'species', pokemonId: 350, label: '밀로틱 잠금해제' }, { type: 'species', pokemonId: 445, label: '한카리아스 잠금해제' }], required: 6, reward: '칭호 · 미션 포켓몬 수익 500%', rewardType: 'titlePokemonIncome', rewardValue: 4, title: '신오지방 챔피언', pokemonIds: [442, 407, 468, 448, 350, 445], rarity: 'legendary' },
+    { id: 'special.galar-champion', tracker: 'objectives', category: 'special', icon: '🛡️', name: '가라르지방 챔피언', description: '우리들이 동경하는 챔피언', condition: '미션 포켓몬과 거다이맥스 리자몽 사용 조건 달성', objectives: [{ type: 'species', pokemonId: 681, label: '킬가르도 잠금해제' }, { type: 'species', pokemonId: 887, label: '드래펄트 잠금해제' }, { type: 'species', pokemonId: 612, label: '액스라이즈 잠금해제' }, { type: 'species', pokemonId: 866, label: '마임꽁꽁 잠금해제' }, { type: 'species', pokemonId: 818, label: '인텔리레온 잠금해제' }, { type: 'event', event: 'gigantamaxCharizardUses', label: '리자몽 거다이맥스 1회' }], required: 6, reward: '칭호 · 미션 포켓몬 수익 500% (거다이맥스 중인 리자몽 제외)', rewardType: 'titlePokemonIncome', rewardValue: 4, title: '가라르지방 챔피언', pokemonIds: [681, 887, 612, 866, 818, 6], requireGigantamaxedPokemonId: 6, excludeGigantamaxPokemonId: 6, rarity: 'legendary' },
+    { id: 'gym.first-placement', tracker: 'event', event: 'gymPlacements', category: 'gym', icon: '🏟️', name: '새내기 관장', description: '새로운 별이 하나 탄생했군요.', condition: '포켓몬 배치하기', required: 1, reward: '2,500 포켓코인', rewardType: 'coins', rewardValue: 2500 },
+    { id: 'gym.first-paycheck', tracker: 'event', event: 'lifetimeCoinsEarned', category: 'gym', icon: '💰', name: '첫 월급', description: '좋아요, 계속 열심히 일해보자구요.', condition: '체육관 수익으로 포켓코인 획득', required: 10000, reward: '5,000 포켓코인', rewardType: 'coins', rewardValue: 5000 },
+    { id: 'gym.coins-100k', tracker: 'event', event: 'lifetimeCoinsEarned', category: 'gym', icon: '🪙', name: '든든한 운영자금', description: '체육관이 꾸준한 수익을 내기 시작했습니다.', condition: '체육관 수익으로 포켓코인 획득', required: 100000, reward: '10,000 포켓코인', rewardType: 'coins', rewardValue: 10000 },
+    { id: 'gym.coins-1m', tracker: 'event', event: 'lifetimeCoinsEarned', category: 'gym', icon: '📈', name: '황금 체육관', description: '이제 어디서든 이름난 체육관입니다.', condition: '체육관 수익으로 포켓코인 획득', required: 1000000, reward: '전체 포켓코인 수익 +10%', rewardType: 'globalCoinIncome', rewardValue: .1, rarity: 'rare' },
+    { id: 'gym.coins-10m', tracker: 'event', event: 'lifetimeCoinsEarned', category: 'gym', icon: '🎟️', name: '대형 체육관', description: '체육관의 이름이 온 지방에 퍼졌습니다.', condition: '체육관 수익으로 포켓코인 획득', required: 10000000, reward: '추가 몬스터볼 · 동시 뽑기 +1', rewardType: 'extraBall', rewardValue: 1, rarity: 'legendary' },
+    { id: 'gym.coins-100m', tracker: 'event', event: 'lifetimeCoinsEarned', category: 'gym', icon: '🌟', name: '체육관 재벌', description: '포켓몬 세계의 경제를 움직이는 거물이 되었습니다.', condition: '체육관 수익으로 포켓코인 획득', required: 100000000, reward: '체육관 배치 칸 +1', rewardType: 'gymSlot', rewardValue: 1, rarity: 'legendary' },
+    ...[
+        { id: 'kanto-birds', name: '하늘을 수놓는 세 전설', description: '관동의 전설의 새 세 마리를 모두 모았습니다.', pokemonIds: [144, 145, 146] },
+        { id: 'johto-beasts', name: '불타오르는 세 전설', description: '성도를 누비는 전설의 포켓몬 세 마리를 모두 모았습니다.', pokemonIds: [243, 244, 245] },
+        { id: 'hoenn-weather', name: '대지와 바다와 하늘', description: '호연의 날씨를 다스리는 전설을 모두 모았습니다.', pokemonIds: [382, 383, 384] },
+        { id: 'hoenn-regis', name: '고대의 거인들', description: '호연의 고대 골렘 세 마리를 모두 깨웠습니다.', pokemonIds: [377, 378, 379] },
+        { id: 'hoenn-lati', name: '마음으로 이어진 남매', description: '라티오스와 라티아스를 모두 만났습니다.', pokemonIds: [380, 381] },
+        { id: 'sinnoh-lakes', name: '호수의 기억과 감정', description: '신오의 호수를 지키는 세 포켓몬을 모두 모았습니다.', pokemonIds: [480, 481, 482] },
+        { id: 'sinnoh-creation', name: '창조의 신화', description: '신오의 창조 신화에 등장하는 전설을 모두 모았습니다.', pokemonIds: [483, 484, 487] },
+        { id: 'unova-tao', name: '하나의 진실과 이상', description: '하나지방의 용 세 마리를 모두 만났습니다.', pokemonIds: [643, 644, 646] },
+        { id: 'unova-swords', name: '정의를 지키는 검', description: '정의를 지키는 세 포켓몬을 모두 모았습니다.', pokemonIds: [638, 639, 640] },
+        { id: 'unova-forces', name: '하늘을 다스리는 힘', description: '자연의 힘을 다스리는 포켓몬들을 모두 모았습니다.', pokemonIds: [641, 642, 645] },
+        { id: 'kalos-aura', name: '생명의 순환', description: '칼로스의 생명과 순환을 상징하는 전설을 모두 모았습니다.', pokemonIds: [716, 717, 718] },
+        { id: 'alola-tapus', name: '섬의 수호자들', description: '알로라 네 섬의 수호신을 모두 만났습니다.', pokemonIds: [785, 786, 787, 788] },
+        { id: 'galar-heroes', name: '검과 방패의 영웅', description: '가라르를 구한 두 영웅을 모두 만났습니다.', pokemonIds: [888, 889] },
+        { id: 'paldea-ruins', name: '봉인된 재앙', description: '팔데아의 사흉을 모두 모았습니다.', pokemonIds: [1001, 1002, 1003, 1004] }
+    ].map(series => ({ id: `special.legendary-series.${series.id}`, tracker: 'objectives', category: 'special', icon: '🌌', name: series.name, description: series.description, condition: '시리즈의 전설 포켓몬 모두 잠금해제', objectives: series.pokemonIds.map(pokemonId => ({ type: 'species', pokemonId, label: `${POKEMON_BY_ID[pokemonId]?.name || `#${pokemonId}`} 잠금해제` })), required: series.pokemonIds.length, reward: '해당 시리즈 포켓몬 수익 +50%', rewardType: 'seriesIncome', rewardValue: .5, pokemonIds: series.pokemonIds, rarity: 'rare' })),
+    ...[
+        { id: 'hoenn', name: '별과 시간의 기원', description: '호연의 환상 포켓몬들을 모두 만났습니다.', pokemonIds: [385, 386] },
+        { id: 'sinnoh', name: '새로운 세계의 신화', description: '신오의 환상 포켓몬들을 모두 모았습니다.', pokemonIds: [489, 490, 491, 492, 493] },
+        { id: 'unova', name: '하나의 환상적인 만남', description: '하나의 환상 포켓몬들을 모두 모았습니다.', pokemonIds: [494, 647, 648, 649] },
+        { id: 'kalos', name: '칼로스의 숨겨진 전설', description: '칼로스의 환상 포켓몬들을 모두 모았습니다.', pokemonIds: [719, 720, 721] },
+        { id: 'alola', name: '알로라의 환상', description: '알로라의 환상 포켓몬들을 모두 모았습니다.', pokemonIds: [801, 802, 807] },
+        { id: 'galar', name: '가라르의 신비한 방문자', description: '가라르의 환상 포켓몬들을 모두 모았습니다.', pokemonIds: [808, 809, 893] }
+    ].map(series => ({ id: `special.mythical-series.${series.id}`, tracker: 'objectives', category: 'special', icon: '💫', name: series.name, description: series.description, condition: '시리즈의 환상 포켓몬 모두 잠금해제', objectives: series.pokemonIds.map(pokemonId => ({ type: 'species', pokemonId, label: `${POKEMON_BY_ID[pokemonId]?.name || `#${pokemonId}`} 잠금해제` })), required: series.pokemonIds.length, reward: '해당 시리즈 포켓몬 수익 +50%', rewardType: 'seriesIncome', rewardValue: .5, pokemonIds: series.pokemonIds, rarity: 'legendary' }))
+];
+
+const HISUI_NEW_POKEMON_IDS = new Set([899, 900, 901, 902, 903, 904, 905]);
+
+function getHisuiUnlockCount() {
+    let count = 0;
+    for (const id of HISUI_NEW_POKEMON_IDS) {
+        if (pokedexDiscovered.has(id)) count++;
+    }
+    for (const variant of POKEMON_FORM_VARIANTS) {
+        if (variant.group !== 'hisui') continue;
+        if (unlockedPokemonForms.get(variant.pokemonId)?.has(variant.sprite)
+            || inventory.some(item => item.pokemon.id === variant.pokemonId && item.formSprite === variant.sprite)) count++;
+    }
+    return count;
+}
+
+function isAchievementObjectiveComplete(objective) {
+    if (!objective) return false;
+    if (objective.type === 'species') return pokedexDiscovered.has(objective.pokemonId);
+    if (objective.type === 'form') {
+        const key = `form:${objective.pokemonId}:${objective.formSprite}`;
+        return achievementFlags.has(key)
+            || inventory.some(item => item.pokemon.id === objective.pokemonId && item.formSprite === objective.formSprite);
+    }
+    if (objective.type === 'flag') return achievementFlags.has(objective.flag);
+    if (objective.type === 'event') return (Number(achievementStats[objective.event]) || 0) >= (objective.required || 1);
+    return false;
+}
+
+function getAchievementMetric(achievement) {
+    if (achievement.tracker === 'newSpecies') return pokedexDiscovered.size;
+    if (achievement.tracker === 'rolls') return totalRolls;
+    if (achievement.tracker === 'hisui') return getHisuiUnlockCount();
+    if (achievement.tracker === 'event') {
+        const value = Number(achievementStats[achievement.event]) || 0;
+        return achievement.event === 'lifetimeCoinsEarned' ? Math.floor(value) : value;
+    }
+    if (achievement.tracker === 'objectives') return (achievement.objectives || []).filter(isAchievementObjectiveComplete).length;
+    if (achievement.tracker === 'generation') {
+        return Array.from(pokedexDiscovered).filter(id => id >= achievement.min && id <= achievement.max).length;
+    }
+    return 0;
+}
+
+function recordPokemonAchievementEvents(result) {
+    if (!result?.pokemon) return;
+    const tier = result.tier || result.pokemon.tier;
+    const isLegendary = tier === '준전설' || tier === '초전설';
+    const isMythical = tier === '환상';
+    if (isLegendary) achievementStats.legendaryObtained = 1;
+    if (isMythical) achievementStats.mythicalObtained = 1;
+    if (result.isShiny) achievementStats.shinyObtained = 1;
+    if (result.isShiny && isLegendary) achievementStats.shinyLegendaryObtained = 1;
+    if (result.isShiny && isMythical) achievementStats.shinyMythicalObtained = 1;
+    if (result.formSprite) achievementFlags.add(`form:${result.pokemon.id}:${result.formSprite}`);
+}
+
+function getGymSlotCapacity() {
+    const bonus = ACHIEVEMENTS
+        .filter(achievement => achievement.rewardType === 'gymSlot' && claimedAchievementIds.has(achievement.id))
+        .reduce((sum, achievement) => sum + achievement.rewardValue, 0);
+    return 5 + bonus;
+}
+
+function syncWorkspaceSlots() {
+    const capacity = getGymSlotCapacity();
+    if (workspaceSlots.length < capacity) workspaceSlots.push(...Array(capacity - workspaceSlots.length).fill(null));
+    if (workspaceSlots.length > capacity) workspaceSlots.length = capacity;
+    const grid = document.getElementById('workspace-grid');
+    if (!grid) return;
+
+    while (grid.querySelectorAll('.workspace-card').length < capacity) {
+        const index = grid.querySelectorAll('.workspace-card').length;
+        const card = document.createElement('div');
+        card.className = 'workspace-card';
+        card.dataset.wsSlot = String(index);
+        card.innerHTML = `<div class="ws-slot-preview" id="ws-preview-${index}"><span class="ws-slot-icon">🏟️</span></div><div class="ws-slot-info"><span class="ws-slot-name" id="ws-name-${index}">EMPTY</span><span class="ws-slot-rate" id="ws-rate-${index}">+0/s</span></div><button class="ws-assign-btn" id="ws-btn-${index}">배치</button>`;
+        grid.appendChild(card);
+    }
+    while (grid.querySelectorAll('.workspace-card').length > capacity) grid.lastElementChild?.remove();
+}
+
+function updateTrainerTitleBadge() {
+    const badge = document.getElementById('trainer-title-badge');
+    if (!badge) return;
+    const titles = ACHIEVEMENTS
+        .filter(achievement => achievement.rewardType === 'titlePokemonIncome' && achievement.title && claimedAchievementIds.has(achievement.id))
+        .map(achievement => achievement.title);
+    badge.hidden = titles.length === 0;
+    badge.textContent = titles.length ? `🏅 ${titles[titles.length - 1]}` : '';
+    badge.title = titles.join(' · ');
+}
+
+function getAchievementProgress(achievement) {
+    return Math.min(achievement.required, Math.max(0, Number(achievementProgress[achievement.id]) || 0));
+}
+
+function getClaimableAchievements() {
+    return ACHIEVEMENTS.filter(achievement =>
+        getAchievementProgress(achievement) >= achievement.required && !claimedAchievementIds.has(achievement.id)
+    );
+}
+
+function refreshAchievementProgress(render = true) {
+    let progressChanged = false;
+    for (const achievement of ACHIEVEMENTS) {
+        const current = Math.min(achievement.required, getAchievementMetric(achievement));
+        const previous = Math.min(achievement.required, Number(achievementProgress[achievement.id]) || 0);
+        achievementProgress[achievement.id] = Math.max(
+            previous,
+            current
+        );
+        if (achievementProgress[achievement.id] !== previous) progressChanged = true;
+    }
+    const completedCount = ACHIEVEMENTS.filter(achievement => getAchievementProgress(achievement) >= achievement.required).length;
+    const overviewCount = document.querySelector('.achievement-overview-copy strong');
+    if (overviewCount) overviewCount.innerHTML = `${completedCount.toLocaleString('ko-KR')} <small>/ ${ACHIEVEMENTS.length}</small>`;
+    const overviewFill = document.querySelector('.achievement-overview-track span');
+    if (overviewFill) overviewFill.style.width = `${ACHIEVEMENTS.length ? (completedCount / ACHIEVEMENTS.length) * 100 : 0}%`;
+    updateAchievementClaimButton();
+    updateTrainerTitleBadge();
+    document.querySelectorAll('.achievement-filter').forEach(button => {
+        const count = ACHIEVEMENTS.filter(achievement => achievement.category === button.dataset.achievementFilter).length;
+        const countEl = button.querySelector('span');
+        if (countEl) countEl.textContent = String(count);
+    });
+    if (render) renderAchievementPreview(activeAchievementCategory);
+    else if (progressChanged && achievementsPanel?.classList.contains('active')) {
+        const list = document.getElementById('achievement-list');
+        const previousScroll = list?.scrollTop || 0;
+        renderAchievementPreview(activeAchievementCategory);
+        if (list) list.scrollTop = previousScroll;
+    }
+}
+
+function updateAchievementClaimButton() {
+    if (!claimAllAchievementsBtn) return;
+    const unclaimedCount = ACHIEVEMENTS.filter(achievement => !claimedAchievementIds.has(achievement.id)).length;
+    claimAllAchievementsBtn.textContent = unclaimedCount
+        ? `모든 업적 보상 받기 (${unclaimedCount})`
+        : '모든 업적 보상 받기';
+    claimAllAchievementsBtn.disabled = unclaimedCount === 0;
+    if (achievementClaimStatus) {
+        achievementClaimStatus.textContent = unclaimedCount
+            ? `업적 조건과 관계없이 미수령 보상 ${unclaimedCount}개를 모두 받을 수 있습니다.`
+            : '이미 모든 업적 보상을 받았습니다.';
+    }
+}
+
+function getAdditionalDrawSlotCount() {
+    return ACHIEVEMENTS.filter(achievement =>
+        (achievement.rewardType === 'extraBall' || achievement.rewardType === 'combinedShinyBonus') && claimedAchievementIds.has(achievement.id)
+    ).reduce((sum, achievement) => sum + achievement.rewardValue, 0);
+}
+
+function getAchievementIncomeMultiplier(pokemonId, formSprite = null, item = null) {
+    let bonus = 0;
+    for (const achievement of ACHIEVEMENTS) {
+        if (achievement.rewardType !== 'generationIncome' || !claimedAchievementIds.has(achievement.id)) continue;
+        if (pokemonId >= achievement.min && pokemonId <= achievement.max) bonus += achievement.rewardValue;
+    }
+    const formVariant = formSprite ? getPokemonFormVariant(pokemonId, formSprite) : null;
+    if (HISUI_NEW_POKEMON_IDS.has(pokemonId) || formVariant?.group === 'hisui') {
+        for (const achievement of ACHIEVEMENTS) {
+            if (achievement.rewardType === 'hisuiIncome' && claimedAchievementIds.has(achievement.id)) bonus += achievement.rewardValue;
+        }
+    }
+    for (const achievement of ACHIEVEMENTS) {
+        if (!claimedAchievementIds.has(achievement.id)) continue;
+        if (achievement.rewardType === 'pokemonIncome' || achievement.rewardType === 'titlePokemonIncome') {
+            if (!achievement.pokemonIds?.includes(pokemonId)) continue;
+            if (achievement.formSprites && !achievement.formSprites.includes(formSprite)) continue;
+            if (achievement.requireGigantamaxedPokemonId === pokemonId && !item?.hasGigantamaxed) continue;
+            if (achievement.excludeGigantamaxPokemonId === pokemonId && item?.isGigantamax) continue;
+            bonus += achievement.rewardValue;
+        }
+        if (achievement.rewardType === 'seriesIncome' && achievement.pokemonIds?.includes(pokemonId)) {
+            bonus += achievement.rewardValue;
+        }
+    }
+    return 1 + bonus;
+}
+
+function getEffectivePokemonIncome(item) {
+    const rawIncome = Number(item?.income) || 0;
+    return Math.round(rawIncome * getAchievementIncomeMultiplier(item?.pokemon?.id || 0, item?.formSprite || null, item) * getGlobalCoinIncomeMultiplier() * 100) / 100;
+}
+
+function getGlobalCoinIncomeMultiplier() {
+    const bonus = ACHIEVEMENTS
+        .filter(achievement => (achievement.rewardType === 'globalCoinIncome' || achievement.rewardType === 'combinedLegendaryBonus') && claimedAchievementIds.has(achievement.id))
+        .reduce((sum, achievement) => sum + (achievement.rewardType === 'combinedLegendaryBonus' ? 1 : achievement.rewardValue), 0);
+    return 1 + bonus;
+}
+
+function getShinyChanceMultiplier() {
+    return ACHIEVEMENTS
+        .filter(achievement => (achievement.rewardType === 'shinyChance' || achievement.rewardType === 'combinedShinyBonus') && claimedAchievementIds.has(achievement.id))
+        .reduce((product, achievement) => product * (achievement.rewardType === 'combinedShinyBonus' ? 2 : achievement.rewardValue), 1);
+}
+
+function getRollCooldownMultiplier() {
+    const reduction = ACHIEVEMENTS
+        .filter(achievement => (achievement.rewardType === 'rollCooldown' || achievement.rewardType === 'combinedLegendaryBonus') && claimedAchievementIds.has(achievement.id))
+        .reduce((sum, achievement) => sum + (achievement.rewardType === 'combinedLegendaryBonus' ? .5 : achievement.rewardValue), 0);
+    return Math.max(0, 1 - reduction);
+}
+
+function claimAchievementReward(achievement) {
+    if (!achievement || claimedAchievementIds.has(achievement.id)) return;
+    if (getAchievementProgress(achievement) < achievement.required) return;
+    claimedAchievementIds.add(achievement.id);
+    if (achievement.rewardType === 'coins') {
+        pokeCoins += achievement.rewardValue;
+        aShards = pokeCoins;
+        updateCurrencyDisplays();
+    }
+    syncWorkspaceSlots();
+    syncRollDisplaySlots();
+    updateInventoryUI();
+    updateWorkspaceUI();
+    refreshAchievementProgress();
+    if (achievementClaimStatus) achievementClaimStatus.textContent = `${achievement.name} 업적 보상을 받았습니다: ${achievement.reward}`;
+    if (typeof playSfx === 'function') playSfx('buy');
+    notifyGameStateChanged(true);
+}
+
+function claimAllAchievementRewards() {
+    const unclaimed = ACHIEVEMENTS.filter(achievement => !claimedAchievementIds.has(achievement.id));
+    if (unclaimed.length === 0) {
+        if (achievementClaimStatus) achievementClaimStatus.textContent = '이미 모든 업적 보상을 받았습니다.';
+        return;
+    }
+
+    let coinReward = 0;
+    const specialRewards = [];
+    for (const achievement of unclaimed) {
+        claimedAchievementIds.add(achievement.id);
+        achievementProgress[achievement.id] = achievement.required;
+        if (achievement.rewardType === 'coins') coinReward += achievement.rewardValue;
+        else if (achievement.rewardType === 'specialMessage' || achievement.rewardType === 'displayOnly') {
+            specialRewards.push(String(achievement.rewardValue));
+        }
+    }
+
+    if (coinReward > 0) {
+        pokeCoins += coinReward;
+        aShards = pokeCoins;
+        updateCurrencyDisplays();
+    }
+    syncWorkspaceSlots();
+    syncRollDisplaySlots();
+    updateInventoryUI();
+    updateWorkspaceUI();
+    refreshAchievementProgress();
+    const rewardSummary = [
+        coinReward ? `${coinReward.toLocaleString('ko-KR')} 포켓코인` : '',
+        unclaimed.some(item => item.rewardType === 'extraBall') ? `동시 뽑기 ${1 + getAdditionalDrawSlotCount()}회` : '',
+        unclaimed.some(item => item.rewardType === 'globalCoinIncome' || item.rewardType === 'combinedLegendaryBonus') ? `전체 코인 수익 +${Math.round((getGlobalCoinIncomeMultiplier() - 1) * 100)}%` : '',
+        unclaimed.some(item => item.rewardType === 'gymSlot') ? `체육관 ${getGymSlotCapacity()}칸` : '',
+        unclaimed.some(item => item.rewardType === 'titlePokemonIncome') ? '칭호 지급 및 지정 포켓몬 수익 보너스 적용' : '',
+        unclaimed.some(item => item.rewardType === 'seriesIncome') ? '전설·환상 시리즈 수익 보너스 적용' : ''
+    ].filter(Boolean);
+    if (achievementClaimStatus) {
+        const extraMessage = specialRewards.length ? ` ${specialRewards.join(' ')}` : '';
+        achievementClaimStatus.textContent = `${unclaimed.length}개 업적 보상을 조건 없이 모두 받았습니다.${rewardSummary.length ? ` ${rewardSummary.join(' · ')} 적용.` : ''}${extraMessage}`;
+    }
+    if (typeof playSfx === 'function') playSfx('buy');
+    notifyGameStateChanged(true);
+}
+
+function syncRollDisplaySlots() {
+    if (!rollSlotsContainer) return;
+    const desiredCount = 1 + getAdditionalDrawSlotCount();
+    rollSlotsContainer.classList.toggle('has-bonus-slots', desiredCount > 1);
+    rollSlotsContainer.classList.toggle('has-three-roll-slots', desiredCount > 2);
+    while (rollSlotsContainer.querySelectorAll('.roll-display').length < desiredCount) {
+        const nextIndex = rollSlotsContainer.querySelectorAll('.roll-display').length;
+        const primary = rollSlotsContainer.querySelector('[data-roll-slot="0"]');
+        if (!primary) return;
+        const clone = primary.cloneNode(true);
+        clone.dataset.rollSlot = String(nextIndex);
+        clone.classList.add('roll-display-extra');
+        clone.querySelectorAll('[id]').forEach(element => {
+            element.id = `${element.id}-bonus-${nextIndex}`;
+        });
+        clone.querySelectorAll('.pokemon-canvas').forEach(canvas => {
+            canvas.classList.remove('revealed', 'shiny-glow', 'glow-준전설', 'glow-패러독스', 'glow-환상', 'glow-초전설');
+            canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
+        });
+        clone.querySelectorAll('.shiny-badge').forEach(badge => { badge.style.display = 'none'; });
+        const reveal = clone.querySelector('.pokemon-reveal');
+        const stage = clone.querySelector('.ball-stage');
+        if (reveal) reveal.style.display = 'none';
+        if (stage) stage.style.display = 'flex';
+        const ballImg = clone.querySelector('.ball-img');
+        if (ballImg) { ballImg.src = 'asset/pokeball/pb.png'; ballImg.className = 'ball-img'; }
+        const blankValues = [
+            ['[id^="result-ball"]', '—'], ['[id^="result-type"]', '—'], ['[id^="result-tier"]', '—'],
+            ['[id^="result-pokemon"]', '—'], ['[id^="result-gender"]', '—']
+        ];
+        blankValues.forEach(([selector, value]) => {
+            const element = clone.querySelector(selector);
+            if (element) { element.textContent = value; element.style.color = ''; }
+        });
+        const typeResult = clone.querySelector('[id^="result-type"]');
+        if (typeResult) typeResult.className = 'info-value';
+        const tierOverlay = clone.querySelector('.tier-cinematic-overlay');
+        if (tierOverlay) tierOverlay.className = 'tier-cinematic-overlay';
+        clone.querySelector('.tier-particles-container')?.replaceChildren();
+        clone.querySelector('.shiny-particles-container')?.replaceChildren();
+        const banner = clone.querySelector('.tier-announcement-banner');
+        if (banner) banner.className = 'tier-announcement-banner';
+        clone.querySelector('.shiny-flash-overlay')?.classList.remove('active');
+        rollSlotsContainer.appendChild(clone);
+        syncExtraArenaPlatforms();
+    }
+    while (rollSlotsContainer.querySelectorAll('.roll-display').length > desiredCount) {
+        const last = rollSlotsContainer.querySelector('.roll-display:last-child');
+        if (!last || last.dataset.rollSlot === '0') break;
+        last.querySelectorAll('.pokemon-canvas').forEach(stopPokemonAnimation);
+        last.remove();
+    }
+}
+
+function renderAchievementPreview(category = 'pokedex') {
+    const achievementList = document.getElementById('achievement-list');
+    const achievementEmpty = document.getElementById('achievement-empty');
+    if (!achievementList || !achievementEmpty) return;
+
+    activeAchievementCategory = category;
+    const entries = ACHIEVEMENTS.filter(achievement => achievement.category === category);
+    achievementList.replaceChildren();
+    achievementList.hidden = entries.length === 0;
+    achievementEmpty.hidden = entries.length !== 0;
+
+    for (const achievement of entries) {
+        const progressValue = getAchievementProgress(achievement);
+        const isComplete = progressValue >= achievement.required;
+        const isClaimed = claimedAchievementIds.has(achievement.id);
+        const card = document.createElement('article');
+        card.className = `achievement-card${achievement.rarity ? ` achievement-${achievement.rarity}` : ''}`;
+        if (isComplete) card.classList.add('is-complete');
+        if (isComplete && !isClaimed) card.classList.add('is-claimable');
+        card.dataset.achievementCategory = achievement.category;
+
+        const icon = document.createElement('div');
+        icon.className = 'achievement-card-icon';
+        icon.textContent = achievement.icon;
+
+        const main = document.createElement('div');
+        main.className = 'achievement-card-main';
+        const top = document.createElement('div');
+        top.className = 'achievement-card-top';
+        const title = document.createElement('h3');
+        title.textContent = achievement.name;
+        const state = document.createElement('span');
+        state.className = 'achievement-state';
+        state.textContent = isClaimed ? '보상 수령 완료' : (isComplete ? '보상 수령 가능' : '진행 중');
+        top.append(title, state);
+
+        const description = document.createElement('p');
+        description.textContent = achievement.description;
+        const condition = document.createElement('div');
+        condition.className = 'achievement-condition';
+        condition.textContent = `조건: ${achievement.condition}`;
+        const objectiveList = achievement.objectives?.length ? document.createElement('ul') : null;
+        if (objectiveList) {
+            objectiveList.className = 'achievement-objectives';
+            for (const objective of achievement.objectives) {
+                const objectiveItem = document.createElement('li');
+                const objectiveCount = isClaimed
+                    ? (objective.required || 1)
+                    : (objective.type === 'event'
+                        ? Math.min(objective.required || 1, Number(achievementStats[objective.event]) || 0)
+                        : (isAchievementObjectiveComplete(objective) ? 1 : 0));
+                objectiveItem.textContent = `${objective.label} [${objectiveCount} / ${objective.required || 1}]`;
+                objectiveItem.classList.toggle('is-complete', objectiveCount >= (objective.required || 1));
+                objectiveList.appendChild(objectiveItem);
+            }
+        }
+        const progress = document.createElement('div');
+        progress.className = 'achievement-progress';
+        const progressFill = document.createElement('span');
+        progressFill.style.width = `${achievement.required ? (progressValue / achievement.required) * 100 : 0}%`;
+        progress.append(progressFill);
+        const progressText = document.createElement('small');
+        progressText.textContent = `${progressValue.toLocaleString('ko-KR')} / ${achievement.required.toLocaleString('ko-KR')}`;
+        main.append(top, description, condition);
+        if (objectiveList) main.appendChild(objectiveList);
+        main.append(progress, progressText);
+
+        const reward = document.createElement('div');
+        reward.className = 'achievement-reward';
+        const rewardLabel = document.createElement('span');
+        rewardLabel.textContent = '보상';
+        const rewardValue = document.createElement('b');
+        rewardValue.textContent = achievement.reward;
+        reward.append(rewardLabel, rewardValue);
+        if (isComplete && !isClaimed) {
+            const claimButton = document.createElement('button');
+            claimButton.className = 'achievement-claim-btn';
+            claimButton.type = 'button';
+            claimButton.textContent = '보상 받기';
+            claimButton.addEventListener('click', event => {
+                event._sfxPlayed = true;
+                claimAchievementReward(achievement);
+            });
+            reward.appendChild(claimButton);
+        }
+        card.append(icon, main, reward);
+        achievementList.append(card);
+    }
+}
+
+document.querySelectorAll('.achievement-filter').forEach(filterButton => {
+    filterButton.addEventListener('click', () => {
+        document.querySelectorAll('.achievement-filter').forEach(button => button.classList.toggle('active', button === filterButton));
+        renderAchievementPreview(filterButton.dataset.achievementFilter);
+    });
+});
+claimAllAchievementsBtn?.addEventListener('click', (e) => {
+    e._sfxPlayed = true;
+    claimAllAchievementRewards();
+});
+refreshAchievementProgress();
+syncRollDisplaySlots();
+
 function updateSliderGradient(slider) {
     const pct = ((slider.value - slider.min) / (slider.max - slider.min)) * 100;
     slider.style.background = `linear-gradient(to right, var(--accent-color) 0%, var(--accent-color) ${pct}%, rgba(255,255,255,0.15) ${pct}%, rgba(255,255,255,0.15) 100%)`;
@@ -1656,6 +2418,7 @@ function openForcedPokemonModal() {
     updateForcedPokemonFormOptions();
     forcedPokemonStatus.textContent = '';
     forcedPokemonStatus.classList.remove('error');
+    refreshAchievementProgress(false);
     forcedPokemonModal.classList.add('active');
     forcedPokemonIdInput.focus();
 }
@@ -1819,6 +2582,36 @@ let endPlatformImage = null;
 let endB3Image = null;
 let powerPlantB3Image = null;
 
+function syncExtraArenaPlatforms() {
+    if (!rollSlotsContainer) return;
+    const sourceLayer = document.getElementById('arena-platform-layer');
+    if (!sourceLayer) return;
+    rollSlotsContainer.querySelectorAll('.roll-display-extra .arena-platform-layer').forEach(targetLayer => {
+        ['arena-platform-base', 'arena-platform-decor-1', 'arena-platform-decor-2', 'arena-platform-decor-3'].forEach(className => {
+            const source = sourceLayer.querySelector(`.${className}`);
+            const target = targetLayer.querySelector(`.${className}`);
+            if (!source || !target) return;
+            const src = source.getAttribute('src');
+            if (src) target.setAttribute('src', src);
+            else target.removeAttribute('src');
+            target.style.display = source.style.display;
+        });
+        ['arena-platform-canvas', 'arena-platform-decor-canvas'].forEach(className => {
+            const source = sourceLayer.querySelector(`.${className}`);
+            const target = targetLayer.querySelector(`.${className}`);
+            if (!source || !target) return;
+            target.style.display = source.style.display;
+            if (source.style.display === 'block' && source.width && source.height) {
+                target.width = source.width;
+                target.height = source.height;
+                const context = target.getContext('2d');
+                context.clearRect(0, 0, target.width, target.height);
+                context.drawImage(source, 0, 0);
+            }
+        });
+    });
+}
+
 function stopArenaAnimation() {
     if (arenaAnimInterval) {
         clearInterval(arenaAnimInterval);
@@ -1869,6 +2662,7 @@ function startEndPlatformAnimation() {
         }
 
         frameIndex = (frameIndex + 1) % END_PLATFORM_FRAMES.length;
+        syncExtraArenaPlatforms();
     };
 
     render();
@@ -1899,6 +2693,7 @@ function startPowerPlantB3Animation() {
             f.spriteSourceSize.x, f.spriteSourceSize.y, f.spriteSourceSize.w, f.spriteSourceSize.h
         );
         frameIndex = (frameIndex + 1) % POWER_PLANT_B3_FRAMES.length;
+        syncExtraArenaPlatforms();
     };
 
     render();
@@ -1997,6 +2792,7 @@ function updateArena(index) {
             arenaPlatformDecor3.style.display = 'none';
         }
     }
+    syncExtraArenaPlatforms();
 }
 
 function startArenaTimer() {
@@ -2447,7 +3243,7 @@ function renderMegaEvolutionChamber() {
     candidates.forEach(item => {
         const stones = getCompatibleStonesForPokemon(item.pokemon.id);
         const isMega = !!item.isMega;
-        const targetIncome = (Number(item.income) || 1) * 5;
+        const targetIncome = getEffectivePokemonIncome(item) * 5;
 
         const card = document.createElement('div');
         card.className = `mega-evo-card ${isMega ? 'is-mega' : ''}`;
@@ -2492,7 +3288,7 @@ function renderMegaEvolutionChamber() {
 
         const incomeEl = document.createElement('div');
         incomeEl.className = 'mega-card-income';
-        incomeEl.textContent = isMega ? `수익: +${item.income}/s (MAX)` : `수익: +${item.income}/s → +${targetIncome}/s`;
+        incomeEl.textContent = isMega ? `수익: +${getEffectivePokemonIncome(item)}/s (MAX)` : `수익: +${getEffectivePokemonIncome(item)}/s → +${targetIncome}/s`;
         info.appendChild(incomeEl);
 
         // Stone Requirements & Actions
@@ -2554,6 +3350,7 @@ function executeMegaEvolution(item, stone) {
 
     // Mark as Mega Evolution
     item.isMega = true;
+    achievementFlags.add(`mega:${item.pokemon.id}`);
     item.megaStoneId = stone.id;
     item.megaSprite = stone.targetSprite;
     const baseName = item.pokemon.name.replace(/^(메가|원시)\s*/, '').replace(/\s+[XYZ]$/, '');
@@ -2589,6 +3386,7 @@ function executeMegaEvolution(item, stone) {
     updateInventoryUI();
     renderMegaEvolutionChamber();
     updateMegaBadge();
+    refreshAchievementProgress(false);
     notifyGameStateChanged(true);
 }
 
@@ -2672,7 +3470,7 @@ let researchCurrentModule = null;
 const RESEARCH_MODULES = [
     { id: 'genes', icons: ['dna_splicers.png'], title: '유전자쐐기', desc: '큐레무와 레시라무 또는 제크로무를 융합합니다.' },
     { id: 'necrozma', icons: ['n_solarizer.png', 'n_lunarizer.png'], title: '네크로플러스솔 / 루나', desc: '네크로즈마를 황혼의 갈기 또는 새벽의 날개 폼으로 바꿉니다.' },
-    { id: 'daisp', icons: ['dynamax_band.png'], title: '거다이맥스', desc: '거다이맥스 포켓몬을 선택해 30분간 연구실 수익을 얻습니다.' },
+    { id: 'daisp', icons: ['dynamax_band.png'], title: '거다이맥스', desc: '포켓몬을 선택해 16초 연출 후 100초간 다이맥스 상태로 만듭니다.' },
     { id: 'reins', icons: ['shadow_reins_of_unity.png', 'icy_reins_of_unity.png'], title: '유대의고삐', desc: '버드렉스와 두 말 포켓몬을 하나로 융합합니다.' },
     { id: 'orbs', icons: ['griseous_core.png'], title: '오리진 폼 체인지', desc: '디아루가·펄기아·기라티나의 오리진 폼을 해금합니다.' }
 ];
@@ -2730,6 +3528,12 @@ function getGigantamaxIncome(item) {
     return (Number(item.income) || 1) * 25;
 }
 
+function getEffectiveGigantamaxIncome(item) {
+    return Math.round(getGigantamaxIncome(item)
+        * getAchievementIncomeMultiplier(item.pokemon.id, item.formSprite || null, item)
+        * getGlobalCoinIncomeMultiplier() * 100) / 100;
+}
+
 function getGigantamaxTargetName(item) {
     if (item.pokemon.id === 892) {
         return item.formSprite === '892-rapid-strike'
@@ -2737,6 +3541,10 @@ function getGigantamaxTargetName(item) {
             : '우라오스(일격의 모습)';
     }
     return getInventoryPokemonName(item);
+}
+
+function getGigantamaxCooldownRemaining(item, now = Date.now()) {
+    return Math.max(0, (Number(item?.gigantamaxCooldownUntil) || 0) - now);
 }
 
 function updateCurrencyDisplays() {
@@ -3008,13 +3816,76 @@ function playResearchPokemonAnimation(canvas, pokemon, isShiny, formSprite = nul
     image.src = spriteUrl;
 }
 
+function playGigantamaxTransformationAnimation(canvas) {
+    if (!canvas) return;
+    if (researchPreviewInterval) clearInterval(researchPreviewInterval);
+    researchPreviewInterval = null;
+    const generation = ++researchPreviewGeneration;
+    const ctx = canvas.getContext('2d');
+    canvas.width = 400;
+    canvas.height = 400;
+    ctx.imageSmoothingEnabled = false;
+    const sheet = new Image();
+    const frames = [
+        [10,60,150,170],[205,60,150,170],[405,60,150,170],[600,60,150,170],
+        [795,60,150,170],[990,60,150,170],[1180,60,150,170],[1370,60,150,170],
+        [15,290,160,210],[205,290,160,210],[395,290,160,210],[585,290,170,210],
+        [780,290,180,210],[975,290,210,210],[1220,270,280,240],
+        [35,520,250,260],[345,520,250,260],[625,520,250,260],[925,520,250,260],[1235,520,250,260],
+        [10,790,300,230],[320,790,300,230],[600,790,300,230],[900,790,300,230],[1200,790,300,230]
+    ];
+    let startedAt = 0;
+    const draw = () => {
+        if (generation !== researchPreviewGeneration) return;
+        const elapsed = performance.now() - startedAt;
+        if (elapsed >= 16000) {
+            clearInterval(researchPreviewInterval);
+            researchPreviewInterval = null;
+            return;
+        }
+        let frameIndex;
+        let shake = false;
+        if (elapsed < 5000) {
+            frameIndex = Math.min(15, Math.floor(elapsed / (5000 / 16)));
+        } else if (elapsed < 13000) {
+            frameIndex = 15;
+            shake = true;
+        } else {
+            frameIndex = Math.min(frames.length - 1, 16 + Math.floor((elapsed - 13000) / (3000 / (frames.length - 16))));
+        }
+        const [sx, sy, sw, sh] = frames[frameIndex];
+        const scale = Math.min(340 / sw, 340 / sh);
+        const drawWidth = sw * scale;
+        const drawHeight = sh * scale;
+        const jitterX = shake ? (Math.random() - .5) * 12 : 0;
+        const jitterY = shake ? (Math.random() - .5) * 8 : 0;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(sheet, sx, sy, sw, sh,
+            (canvas.width - drawWidth) / 2 + jitterX, (canvas.height - drawHeight) / 2 + jitterY, drawWidth, drawHeight);
+    };
+    sheet.onload = () => {
+        if (generation !== researchPreviewGeneration) return;
+        startedAt = performance.now();
+        draw();
+        researchPreviewInterval = setInterval(draw, 40);
+    };
+    sheet.onerror = () => {
+        if (generation !== researchPreviewGeneration) return;
+        canvas.classList.add('daisp-sheet-fallback');
+        canvas.style.background = "url('asset/gigantamax.png') center / contain no-repeat";
+    };
+    sheet.src = 'asset/gigantamax.png';
+}
+
 function renderGigantamaxOptions() {
-    const effectActive = !!(labGigantamax && !labGigantamax.expired && labGigantamax.expiresAt > Date.now());
+    const effectActive = !!labGigantamax;
     let selected = effectActive ? null : inventory.find(item => item.uid === selectedDaispPokemonUid);
     if (selectedDaispPokemonUid && !selected && !effectActive) selectedDaispPokemonUid = null;
     const displayedIncome = effectActive
         ? (labGigantamax.income || 1500)
-        : (selected ? getGigantamaxIncome(selected) : 1500);
+            * getAchievementIncomeMultiplier(labGigantamax.pokemon?.id || 0)
+            * getGlobalCoinIncomeMultiplier()
+        : (selected ? getEffectiveGigantamaxIncome(selected) : 1500);
 
     researchOptions.classList.add('daisp-mode');
     researchOptions.innerHTML = `
@@ -3029,8 +3900,8 @@ function renderGigantamaxOptions() {
             </div>
             <aside class="daisp-action-panel">
                 <div class="research-option-title">다이스프</div>
-                <div class="research-option-desc">선택한 포켓몬 한 마리를 포켓몬박스에서 꺼내 연구실에 맡깁니다.</div>
-                <div class="research-requirements">효과 시간 <strong>30분</strong><br>연구실 수익 <strong>초당 ${displayedIncome.toLocaleString()} 포켓코인</strong></div>
+                <div class="research-option-desc">16초 연출 후 100초 동안 다이맥스 상태로 연구실 수익을 얻습니다.</div>
+                <div class="research-requirements">다이맥스 유지 <strong>100초</strong><br>연구실 수익 <strong>초당 ${displayedIncome.toLocaleString()} 포켓코인</strong><br>개체별 쿨타임 <strong>10분</strong></div>
                 <div class="research-cost">비용 150,000 포켓코인</div>
                 <div id="daisp-timer" class="daisp-timer"></div>
                 <button id="daisp-transform-btn" class="research-action-btn" type="button">${effectActive ? '다이스프 적용 중' : (pokeCoins >= 150000 ? '다이맥스' : '포켓코인 부족')}</button>
@@ -3044,21 +3915,24 @@ function renderGigantamaxOptions() {
     const action = document.getElementById('daisp-transform-btn');
     const list = document.getElementById('daisp-inventory-list');
 
-    if (effectActive || labGigantamax) {
+    if (effectActive) {
         const display = labGigantamax;
-        playResearchPokemonAnimation(canvas, display.pokemon, display.isShiny, display.sprite);
+        box.classList.toggle('daisp-transforming', display.phase === 'transforming');
+        if (display.phase === 'transforming') playGigantamaxTransformationAnimation(canvas);
+        else playResearchPokemonAnimation(canvas, display.pokemon, display.isShiny, display.sprite);
+        box.classList.toggle('daisp-gigantamax-active', display.phase === 'active');
         label.textContent = display.isEternamax
-            ? `${display.name} · 무한다이맥스`
-            : `${display.name} · 거다이맥스`;
-        if (display.expired) timer.textContent = '30분 효과 종료';
-        else {
-            const seconds = Math.max(0, Math.ceil((display.expiresAt - Date.now()) / 1000));
-            timer.textContent = `남은 시간 ${Math.floor(seconds / 60)}분 ${String(seconds % 60).padStart(2, '0')}초`;
-        }
+            ? `${display.name} · ${display.phase === 'transforming' ? '무한다이맥스 연출 중' : '무한다이맥스'}`
+            : `${display.name} · ${display.phase === 'transforming' ? '다이맥스 연출 중' : '거다이맥스'}`;
+        const deadline = display.phase === 'transforming' ? display.transformEndsAt : display.activeExpiresAt;
+        const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+        timer.textContent = `${display.phase === 'transforming' ? '연출 종료까지' : '남은 시간'} ${Math.floor(seconds / 60)}분 ${String(seconds % 60).padStart(2, '0')}초`;
     } else if (selected) {
+        box.classList.remove('daisp-transforming');
         playResearchPokemonAnimation(canvas, selected.pokemon, selected.isShiny, selected.formSprite);
         label.textContent = `${getGigantamaxTargetName(selected)} · 기본폼`;
     } else {
+        box.classList.remove('daisp-transforming');
         const ctx = canvas.getContext('2d');
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         label.textContent = '포켓몬을 선택하세요';
@@ -3079,17 +3953,23 @@ function renderGigantamaxOptions() {
             const option = document.createElement('button');
             option.type = 'button';
             option.className = 'daisp-inventory-option';
+            const cooldownMs = getGigantamaxCooldownRemaining(item);
+            option.disabled = cooldownMs > 0;
             const icon = document.createElement('img');
             icon.src = getInventoryPokemonIconUrl(item);
             icon.alt = '';
             icon.onerror = () => { icon.src = `asset/pokemon/icons/${item.pokemon.gen || 1}/${getBaseFileName(item.pokemon.id)}.png`; };
             const name = document.createElement('span');
-            name.textContent = `${getGigantamaxTargetName(item)}${item.isShiny ? ' ⭐' : ''}`;
+            const cooldownSeconds = Math.ceil(cooldownMs / 1000);
+            const cooldownText = cooldownMs > 0
+                ? ` · 대기 ${Math.floor(cooldownSeconds / 60)}:${String(cooldownSeconds % 60).padStart(2, '0')}`
+                : '';
+            name.textContent = `${getGigantamaxTargetName(item)}${item.isShiny ? ' ⭐' : ''}${cooldownText}`;
             option.append(icon, name);
             option.addEventListener('click', (e) => {
                 e.stopPropagation();
                 if (!inventory.includes(item)) return renderResearchModule('daisp');
-                if (labGigantamax && labGigantamax.expired) labGigantamax = null;
+                if (getGigantamaxCooldownRemaining(item) > 0) return;
                 selectedDaispPokemonUid = item.uid;
                 renderResearchModule('daisp');
             });
@@ -3102,10 +3982,12 @@ function renderGigantamaxOptions() {
         if (e) e._sfxPlayed = true;
         if (effectActive) return;
         if (!selected || !inventory.includes(selected)) return setResearchStatus('먼저 거다이맥스 가능한 포켓몬을 선택하세요.', true);
+        if (getGigantamaxCooldownRemaining(selected) > 0) return setResearchStatus('이 포켓몬은 아직 다이맥스 쿨타임 중입니다.', true);
         if (pokeCoins < 150000) return setResearchStatus('포켓코인이 부족합니다.', true);
         pokeCoins -= 150000;
         removeInventoryItems([selected]);
         const gigantamaxIncome = getGigantamaxIncome(selected);
+        if (selected.pokemon.id === 6) achievementStats.gigantamaxCharizardUses = (Number(achievementStats.gigantamaxCharizardUses) || 0) + 1;
         labGigantamax = {
             pokemon: { ...selected.pokemon },
             name: selected.pokemon.id === 890 ? '무한다이노' : getGigantamaxTargetName(selected),
@@ -3113,17 +3995,25 @@ function renderGigantamaxOptions() {
             sprite: getGigantamaxSpriteForItem(selected),
             income: gigantamaxIncome,
             isEternamax: selected.pokemon.id === 890,
-            expiresAt: Date.now() + 30 * 60 * 1000,
-            expired: false
+            phase: 'transforming',
+            transformEndsAt: Date.now() + 16 * 1000,
+            activeExpiresAt: Date.now() + 116 * 1000,
+            originalItem: { ...selected, isWorking: false }
         };
         selectedDaispPokemonUid = null;
+        document.body.classList.remove('daisp-gigantamax-active');
+        if (typeof playDynamaxBgmFrom === 'function') playDynamaxBgmFrom(0, false, 16, true);
         updateCurrencyDisplays();
         updateInventoryUI();
         updateWorkspaceUI();
+        refreshAchievementProgress(false);
         if (typeof playSfx === 'function') playSfx('buy');
         renderResearchModule('daisp');
         const transformationName = labGigantamax.isEternamax ? '무한다이맥스' : '거다이맥스';
-        setResearchStatus(`${labGigantamax.name}이(가) ${transformationName} 중입니다. 30분 동안 초당 ${labGigantamax.income.toLocaleString()} 포켓코인을 벌어요.`);
+        const effectiveGigantamaxIncome = labGigantamax.income
+            * getAchievementIncomeMultiplier(labGigantamax.pokemon.id)
+            * getGlobalCoinIncomeMultiplier();
+        setResearchStatus(`${labGigantamax.name} ${transformationName} 연출이 시작됐습니다. 16초 후 100초간 초당 ${effectiveGigantamaxIncome.toLocaleString()} 포켓코인을 벌어요.`);
         notifyGameStateChanged(true);
     });
 
@@ -3156,7 +4046,7 @@ function restoreFormSetMap(mapObj, rawObj) {
 }
 
 function hasLocalGameProgress() {
-    return totalRolls > 0 || inventory.length > 0 || pokedexDiscovered.size > 0 || Object.values(ownedMegaStones).some(v => v > 0) || !!labGigantamax;
+    return totalRolls > 0 || inventory.length > 0 || pokedexDiscovered.size > 0 || claimedAchievementIds.size > 0 || Object.values(ownedMegaStones).some(v => v > 0) || !!labGigantamax;
 }
 
 function exportGameSaveData() {
@@ -3175,6 +4065,8 @@ function exportGameSaveData() {
         if (item.formSprite) entry.formSprite = item.formSprite;
         if (item.formName) entry.formName = item.formName;
         if (item.researchName) entry.researchName = item.researchName;
+        if (item.gigantamaxCooldownUntil) entry.gigantamaxCooldownUntil = Number(item.gigantamaxCooldownUntil) || 0;
+        if (item.hasGigantamaxed) entry.hasGigantamaxed = true;
         if (item.isMega) {
             entry.isMega = true;
             if (item.megaStoneId) entry.megaStoneId = item.megaStoneId;
@@ -3204,14 +4096,31 @@ function exportGameSaveData() {
         sprite: labGigantamax.sprite || null,
         income: Number(labGigantamax.income) || 1500,
         isEternamax: !!labGigantamax.isEternamax,
-        expiresAt: Number(labGigantamax.expiresAt) || 0,
-        expired: !!labGigantamax.expired
+        phase: labGigantamax.phase || 'active',
+        transformEndsAt: Number(labGigantamax.transformEndsAt) || 0,
+        activeExpiresAt: Number(labGigantamax.activeExpiresAt || labGigantamax.expiresAt) || 0,
+        originalItem: labGigantamax.originalItem ? {
+            uid: labGigantamax.originalItem.uid,
+            pokemonId: labGigantamax.originalItem.pokemon.id,
+            ballId: labGigantamax.originalItem.ball?.id || 'pb',
+            type: labGigantamax.originalItem.type || labGigantamax.originalItem.pokemon.types[0],
+            tier: labGigantamax.originalItem.tier || labGigantamax.originalItem.pokemon.tier,
+            isShiny: !!labGigantamax.originalItem.isShiny,
+            gender: labGigantamax.originalItem.gender || '무성',
+            income: Number(labGigantamax.originalItem.income) || 1,
+            formSprite: labGigantamax.originalItem.formSprite || null,
+            formName: labGigantamax.originalItem.formName || null
+        } : null
     } : null;
 
     return {
         version: 2,
         clientSavedAt: Date.now(),
         totalRolls: Number(totalRolls) || 0,
+        achievementProgress: { ...achievementProgress },
+        claimedAchievementIds: Array.from(claimedAchievementIds),
+        achievementStats: { ...achievementStats },
+        achievementFlags: Array.from(achievementFlags),
         pokeCoins: Number(pokeCoins) || 0,
         hasShinyCharm: !!hasShinyCharm,
         inventorySortMode: inventorySortMode || 'newest',
@@ -3238,6 +4147,27 @@ function importGameSaveData(saveData) {
     if (typeof saveData.totalRolls === 'number' && Number.isFinite(saveData.totalRolls)) {
         totalRolls = Math.max(0, Math.floor(saveData.totalRolls));
     }
+    achievementProgress = {};
+    if (saveData.achievementProgress && typeof saveData.achievementProgress === 'object') {
+        for (const achievement of ACHIEVEMENTS) {
+            const progress = Number(saveData.achievementProgress[achievement.id]);
+            if (Number.isFinite(progress) && progress > 0) achievementProgress[achievement.id] = Math.min(achievement.required, Math.floor(progress));
+        }
+    }
+    const knownAchievementIds = new Set(ACHIEVEMENTS.map(achievement => achievement.id));
+    claimedAchievementIds = new Set(Array.isArray(saveData.claimedAchievementIds)
+        ? saveData.claimedAchievementIds.filter(id => knownAchievementIds.has(id))
+        : []);
+    achievementStats = { legendaryObtained: 0, mythicalObtained: 0, shinyObtained: 0, shinyLegendaryObtained: 0, shinyMythicalObtained: 0, gymPlacements: 0, lifetimeCoinsEarned: 0, gigantamaxCharizardUses: 0 };
+    if (saveData.achievementStats && typeof saveData.achievementStats === 'object') {
+        for (const key of Object.keys(achievementStats)) {
+            const value = Number(saveData.achievementStats[key]);
+            if (Number.isFinite(value) && value >= 0) achievementStats[key] = value;
+        }
+    }
+    achievementFlags = new Set(Array.isArray(saveData.achievementFlags)
+        ? saveData.achievementFlags.filter(flag => typeof flag === 'string')
+        : []);
     if (typeof saveData.pokeCoins === 'number' && Number.isFinite(saveData.pokeCoins)) {
         pokeCoins = Math.max(0, Math.round(saveData.pokeCoins * 100) / 100);
         aShards = pokeCoins;
@@ -3314,7 +4244,9 @@ function importGameSaveData(saveData) {
                 megaName: raw.megaName || null,
                 isGigantamax: !!raw.isGigantamax,
                 gigantamaxExpiresAt: raw.gigantamaxExpiresAt || null,
-                incomeBeforeGigantamax: raw.incomeBeforeGigantamax != null ? raw.incomeBeforeGigantamax : null
+                incomeBeforeGigantamax: raw.incomeBeforeGigantamax != null ? raw.incomeBeforeGigantamax : null,
+                hasGigantamaxed: !!raw.hasGigantamaxed || (pid === 6 && Number(raw.gigantamaxCooldownUntil) > 0),
+                gigantamaxCooldownUntil: Number(raw.gigantamaxCooldownUntil) || 0
             };
 
             if (!invByUid.has(item.uid)) {
@@ -3325,12 +4257,17 @@ function importGameSaveData(saveData) {
         });
     }
     inventory = restoredInventory;
+    if (inventory.some(item => item.pokemon.id === 6 && item.hasGigantamaxed)) {
+        achievementStats.gigantamaxCharizardUses = Math.max(1, Number(achievementStats.gigantamaxCharizardUses) || 0);
+    }
+    inventory.forEach(item => { if (item.isMega) achievementFlags.add(`mega:${item.pokemon.id}`); });
 
     // Restore workspace slots & keep isWorking consistent
-    workspaceSlots = Array(5).fill(null);
+    workspaceSlots = Array(getGymSlotCapacity()).fill(null);
+    syncWorkspaceSlots();
     const assignedUids = new Set();
     if (Array.isArray(saveData.workspaceSlotUids)) {
-        for (let i = 0; i < 5; i++) {
+        for (let i = 0; i < workspaceSlots.length; i++) {
             const uid = saveData.workspaceSlotUids[i];
             if (uid && !assignedUids.has(uid) && invByUid.has(uid)) {
                 const slotItem = invByUid.get(uid);
@@ -3355,12 +4292,36 @@ function importGameSaveData(saveData) {
                 sprite: gRaw.sprite || null,
                 income: Number(gRaw.income) || 1500,
                 isEternamax: !!gRaw.isEternamax,
-                expiresAt: expiresAt,
-                expired: !!gRaw.expired || (expiresAt <= Date.now())
+                phase: gRaw.phase === 'transforming' && Number(gRaw.transformEndsAt) > Date.now() ? 'transforming' : 'active',
+                transformEndsAt: Number(gRaw.transformEndsAt) || 0,
+                activeExpiresAt: Number(gRaw.activeExpiresAt) || expiresAt,
+                originalItem: gRaw.originalItem && POKEMON_BY_ID[Number(gRaw.originalItem.pokemonId)] ? {
+                    uid: String(gRaw.originalItem.uid),
+                    pokemon: { ...POKEMON_BY_ID[Number(gRaw.originalItem.pokemonId)] },
+                    ball: ballById.get(gRaw.originalItem.ballId) || BALL_LIST[0],
+                    type: gRaw.originalItem.type || POKEMON_BY_ID[Number(gRaw.originalItem.pokemonId)].types[0],
+                    tier: gRaw.originalItem.tier || POKEMON_BY_ID[Number(gRaw.originalItem.pokemonId)].tier,
+                    isShiny: !!gRaw.originalItem.isShiny,
+                    gender: gRaw.originalItem.gender || '무성',
+                    income: Number(gRaw.originalItem.income) || 1,
+                    formSprite: gRaw.originalItem.formSprite || null,
+                    formName: gRaw.originalItem.formName || null,
+                    isWorking: false
+                } : null
             };
         }
     }
     selectedDaispPokemonUid = null;
+    if (labGigantamax) {
+        if (labGigantamax.phase === 'active' && typeof playDynamaxBgmFrom === 'function') {
+            document.body.classList.add('daisp-gigantamax-active');
+            playDynamaxBgmFrom(170, false, 0, false, true);
+        } else if (labGigantamax.phase === 'transforming' && typeof playDynamaxBgmFrom === 'function') {
+            document.body.classList.remove('daisp-gigantamax-active');
+            const elapsed = Math.max(0, 16 - Math.ceil((labGigantamax.transformEndsAt - Date.now()) / 1000));
+            playDynamaxBgmFrom(elapsed, false, Math.max(1, 16 - elapsed), true);
+        }
+    }
 
     // Restore Mega Shop Stock & Timer
     if (Array.isArray(saveData.megaShopStockIds) && typeof MEGA_ITEM_BY_ID !== 'undefined') {
@@ -3403,6 +4364,8 @@ function importGameSaveData(saveData) {
     updateInventoryUI();
     updatePokedexStats();
     updateWorkspaceUI();
+    refreshAchievementProgress();
+    syncRollDisplaySlots();
     updateMegaBadge();
     renderOwnedStonesBar();
 
@@ -3420,6 +4383,7 @@ function importGameSaveData(saveData) {
 }
 
 function resetGameStateToDefault() {
+    if (typeof stopDynamaxBgm === 'function') stopDynamaxBgm();
     totalRolls = 0;
     pokeCoins = 990000;
     aShards = pokeCoins;
@@ -3433,7 +4397,12 @@ function resetGameStateToDefault() {
 
     inventory = [];
     pokedexDiscovered.clear();
+    achievementProgress = {};
+    claimedAchievementIds.clear();
+    achievementStats = { legendaryObtained: 0, mythicalObtained: 0, shinyObtained: 0, shinyLegendaryObtained: 0, shinyMythicalObtained: 0, gymPlacements: 0, lifetimeCoinsEarned: 0, gigantamaxCharizardUses: 0 };
+    achievementFlags.clear();
     workspaceSlots = Array(5).fill(null);
+    syncWorkspaceSlots();
     labGigantamax = null;
     selectedDaispPokemonUid = null;
     unlockedPokemonForms.clear();
@@ -3471,6 +4440,8 @@ function resetGameStateToDefault() {
     updateInventoryUI();
     updatePokedexStats();
     updateWorkspaceUI();
+    refreshAchievementProgress();
+    syncRollDisplaySlots();
     updateMegaBadge();
     renderOwnedStonesBar();
 
