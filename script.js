@@ -36,6 +36,8 @@ let profileTitle = '';
 let profilePokemonUids = [];
 let activeProfileSlotIndex = null;
 let profilePickerSortMode = 'newest';
+let inventoryBatchDeleteMode = false;
+let selectedInventoryDeleteUids = new Set();
 
 const POKEMON_FORM_VARIANTS_BY_ID = new Map();
 const POKEMON_FORM_VARIANT_BY_KEY = new Map();
@@ -167,6 +169,11 @@ const inventorySortSelect = document.getElementById('inventory-sort-select');
 const gymSortSelect = document.getElementById('gym-sort-select');
 const inventoryCapacityLabel = document.getElementById('inventory-capacity-label');
 const inventoryCapacityUpgradeBtn = document.getElementById('inventory-capacity-upgrade');
+const inventoryBulkDeleteToggle = document.getElementById('inventory-bulk-delete-toggle');
+const inventoryBulkDeleteActions = document.getElementById('inventory-bulk-delete-actions');
+const inventoryBulkDeleteCount = document.getElementById('inventory-bulk-delete-count');
+const inventoryBulkDeleteConfirm = document.getElementById('inventory-bulk-delete-confirm');
+const inventoryBulkDeleteCancel = document.getElementById('inventory-bulk-delete-cancel');
 const autoDeleteEnabledInput = document.getElementById('auto-delete-enabled');
 const autoDeleteThresholdInput = document.getElementById('auto-delete-threshold');
 const rollStorageStatus = document.getElementById('roll-storage-status');
@@ -197,6 +204,8 @@ const forcedPokemonFormSelect = document.getElementById('forced-pokemon-form-sel
 const forcedPokemonStatus = document.getElementById('forced-pokemon-status');
 const claimAllAchievementsBtn = document.getElementById('claim-all-achievements-btn');
 const achievementClaimStatus = document.getElementById('achievement-claim-status');
+const claimReadyAchievementsBtn = document.getElementById('claim-ready-achievements-btn');
+const claimReadyAchievementsStatus = document.getElementById('claim-ready-achievements-status');
 
 let detailAnimInterval = null; // Detail modal canvas animation interval
 
@@ -1357,6 +1366,49 @@ function sortInventoryItems(items, mode) {
     });
 }
 
+function updateInventoryBulkDeleteUI() {
+    if (inventoryBulkDeleteToggle) {
+        inventoryBulkDeleteToggle.textContent = inventoryBatchDeleteMode ? '선택 모드 종료' : '일괄 삭제';
+        inventoryBulkDeleteToggle.classList.toggle('active', inventoryBatchDeleteMode);
+        inventoryBulkDeleteToggle.setAttribute('aria-pressed', String(inventoryBatchDeleteMode));
+    }
+    if (inventoryBulkDeleteActions) inventoryBulkDeleteActions.hidden = !inventoryBatchDeleteMode;
+    const selectedCount = Array.from(selectedInventoryDeleteUids).filter(uid => inventory.some(item => item.uid === uid && !item.isFavorite)).length;
+    if (inventoryBulkDeleteCount) inventoryBulkDeleteCount.textContent = `선택 ${selectedCount.toLocaleString('ko-KR')}마리`;
+    if (inventoryBulkDeleteConfirm) inventoryBulkDeleteConfirm.disabled = selectedCount === 0;
+    inventoryGrid?.classList.toggle('batch-delete-mode', inventoryBatchDeleteMode);
+}
+
+function toggleInventoryBatchDeleteMode() {
+    inventoryBatchDeleteMode = !inventoryBatchDeleteMode;
+    selectedInventoryDeleteUids.clear();
+    updateInventoryBulkDeleteUI();
+    updateInventoryUI();
+}
+
+function confirmInventoryBatchDelete() {
+    const selectedItems = inventory.filter(item => selectedInventoryDeleteUids.has(item.uid) && !item.isFavorite);
+    if (selectedItems.length === 0) return;
+    const hasProtectedRarity = selectedItems.some(item => item.isShiny || ['준전설', '패러독스', '초전설', '환상'].includes(item.tier));
+    if (hasProtectedRarity && !window.confirm('선택한 포켓몬 중 전설·패러독스·환상 또는 이로치가 포함되어 있습니다. 정말 삭제할까요?')) return;
+    const deletedUids = new Set(selectedItems.map(item => item.uid));
+    inventory = inventory.filter(item => !deletedUids.has(item.uid));
+    profilePokemonUids = profilePokemonUids.map(uid => deletedUids.has(uid) ? null : uid);
+    workspaceSlots = workspaceSlots.map(item => item && deletedUids.has(item.uid) ? null : item);
+    selectedInventoryDeleteUids.clear();
+    inventoryBatchDeleteMode = false;
+    setRollStorageStatus('');
+    updateInventoryBulkDeleteUI();
+    updateInventoryUI();
+    updateWorkspaceUI();
+    if (document.getElementById('profile-panel')?.classList.contains('active')) renderProfile();
+    notifyGameStateChanged(false);
+}
+
+inventoryBulkDeleteToggle?.addEventListener('click', toggleInventoryBatchDeleteMode);
+inventoryBulkDeleteConfirm?.addEventListener('click', confirmInventoryBatchDelete);
+inventoryBulkDeleteCancel?.addEventListener('click', toggleInventoryBatchDeleteMode);
+
 function getNextInventoryCapacityCost() {
     const completedUpgrades = Math.max(0, Math.ceil((inventoryCapacity - 30) / INVENTORY_CAPACITY_STEP));
     return Math.ceil(INVENTORY_CAPACITY_BASE_COST * Math.pow(INVENTORY_CAPACITY_COST_RATE, completedUpgrades));
@@ -1419,6 +1471,7 @@ if (gymSortSelect) {
 
 function updateInventoryUI() {
     updateInventoryCapacityUI();
+    updateInventoryBulkDeleteUI();
     inventoryGrid.innerHTML = '';
     
     if (inventory.length === 0) {
@@ -1445,6 +1498,31 @@ function updateInventoryUI() {
         iconImg.src = iconSrc;
         slot.appendChild(iconImg);
 
+        const favoriteButton = document.createElement('button');
+        favoriteButton.type = 'button';
+        favoriteButton.className = `inv-favorite-toggle${item.isFavorite ? ' active' : ''}`;
+        favoriteButton.textContent = item.isFavorite ? '♥' : '♡';
+        favoriteButton.setAttribute('aria-label', item.isFavorite ? '즐겨찾기 해제' : '즐겨찾기 추가');
+        favoriteButton.title = favoriteButton.getAttribute('aria-label');
+        favoriteButton.addEventListener('click', event => {
+            event.stopPropagation();
+            item.isFavorite = !item.isFavorite;
+            if (item.isFavorite) selectedInventoryDeleteUids.delete(item.uid);
+            notifyGameStateChanged(false);
+            updateInventoryUI();
+        });
+        slot.appendChild(favoriteButton);
+
+        if (inventoryBatchDeleteMode) {
+            const checkbox = document.createElement('span');
+            const checked = selectedInventoryDeleteUids.has(item.uid) && !item.isFavorite;
+            checkbox.className = `inv-batch-checkbox${checked ? ' checked' : ''}${item.isFavorite ? ' protected' : ''}`;
+            checkbox.textContent = checked ? '✓' : '';
+            checkbox.setAttribute('aria-hidden', 'true');
+            slot.appendChild(checkbox);
+            slot.classList.toggle('batch-selected', checked);
+        }
+
         if (item.isShiny) {
             const shinyStar = document.createElement('span');
             shinyStar.className = 'inv-shiny-star';
@@ -1461,6 +1539,15 @@ function updateInventoryUI() {
         // Click to open detail modal
         slot.addEventListener('click', () => {
             if (item.isWorking) return; // 작업 중인 포켓몬은 조작 불가
+            if (inventoryBatchDeleteMode) {
+                if (!item.isFavorite) {
+                    if (selectedInventoryDeleteUids.has(item.uid)) selectedInventoryDeleteUids.delete(item.uid);
+                    else selectedInventoryDeleteUids.add(item.uid);
+                }
+                updateInventoryBulkDeleteUI();
+                updateInventoryUI();
+                return;
+            }
             openInventoryDetail(item);
         });
 
@@ -1622,6 +1709,8 @@ function openInventoryDetail(item) {
     invDetailType.textContent = `타입: ${item.pokemon.types.join(' / ')}`;
     invDetailTier.textContent = `등급: ${item.tier} (수익: +${getEffectivePokemonIncome(item)}/s)`;
     invDetailGender.textContent = `성별: ${item.gender}`;
+    invReleaseBtn.disabled = !!item.isFavorite;
+    invReleaseBtn.textContent = item.isFavorite ? '♥ 즐겨찾기 보호 중' : '삭제';
 
     inventoryDetailModal.classList.add('active');
 }
@@ -1631,6 +1720,7 @@ invReleaseBtn.addEventListener('click', () => {
     if (!activeInventoryUid) return;
     const idx = inventory.findIndex(item => item.uid === activeInventoryUid);
     if (idx !== -1) {
+        if (inventory[idx].isFavorite) return;
         inventory.splice(idx, 1);
         profilePokemonUids = profilePokemonUids.map(uid => uid === activeInventoryUid ? null : uid);
         setRollStorageStatus('');
@@ -2271,6 +2361,7 @@ function refreshAchievementProgress(render = true) {
     const overviewFill = document.querySelector('.achievement-overview-track span');
     if (overviewFill) overviewFill.style.width = `${ACHIEVEMENTS.length ? (completedCount / ACHIEVEMENTS.length) * 100 : 0}%`;
     updateAchievementClaimButton();
+    updateClaimReadyAchievementsButton();
     updateTrainerTitleBadge();
     document.querySelectorAll('.achievement-filter').forEach(button => {
         const count = ACHIEVEMENTS.filter(achievement => achievement.category === button.dataset.achievementFilter).length;
@@ -2299,6 +2390,56 @@ function updateAchievementClaimButton() {
             : '이미 모든 업적 보상을 받았습니다.';
     }
 }
+
+function updateClaimReadyAchievementsButton() {
+    if (!claimReadyAchievementsBtn) return;
+    const readyCount = ACHIEVEMENTS.filter(achievement =>
+        !claimedAchievementIds.has(achievement.id) && getAchievementProgress(achievement) >= achievement.required
+    ).length;
+    claimReadyAchievementsBtn.textContent = readyCount ? `완료 보상 모두 받기 (${readyCount})` : '완료 보상 모두 받기';
+    claimReadyAchievementsBtn.disabled = readyCount === 0;
+    if (claimReadyAchievementsStatus) {
+        claimReadyAchievementsStatus.textContent = readyCount
+            ? `수령 가능한 완료 업적 ${readyCount}개가 있습니다.`
+            : '아직 수령 가능한 완료 업적이 없습니다.';
+    }
+}
+
+function claimAllCompletedAchievementRewards() {
+    refreshAchievementProgress(false);
+    const ready = ACHIEVEMENTS.filter(achievement =>
+        !claimedAchievementIds.has(achievement.id) && getAchievementProgress(achievement) >= achievement.required
+    );
+    if (!ready.length) {
+        updateClaimReadyAchievementsButton();
+        return;
+    }
+    let coinReward = 0;
+    for (const achievement of ready) {
+        claimedAchievementIds.add(achievement.id);
+        if (achievement.rewardType === 'coins') coinReward += achievement.rewardValue;
+    }
+    if (coinReward) {
+        pokeCoins += coinReward;
+        aShards = pokeCoins;
+        updateCurrencyDisplays();
+    }
+    syncWorkspaceSlots();
+    syncRollDisplaySlots();
+    updateInventoryUI();
+    updateWorkspaceUI();
+    refreshAchievementProgress();
+    if (claimReadyAchievementsStatus) {
+        claimReadyAchievementsStatus.textContent = `${ready.length}개 완료 업적의 보상을 받았습니다.${coinReward ? ` 포켓코인 ${coinReward.toLocaleString('ko-KR')}개를 받았습니다.` : ''}`;
+    }
+    if (typeof playSfx === 'function') playSfx('buy');
+    notifyGameStateChanged(true);
+}
+
+claimReadyAchievementsBtn?.addEventListener('click', event => {
+    event._sfxPlayed = true;
+    claimAllCompletedAchievementRewards();
+});
 
 function getAdditionalDrawSlotCount() {
     return ACHIEVEMENTS.filter(achievement =>
@@ -2500,7 +2641,11 @@ function renderAchievementPreview(category = 'pokedex') {
     if (!achievementList || !achievementEmpty) return;
 
     activeAchievementCategory = category;
-    const entries = ACHIEVEMENTS.filter(achievement => achievement.category === category);
+    const entries = ACHIEVEMENTS.filter(achievement => achievement.category === category).sort((a, b) => {
+        const aComplete = getAchievementProgress(a) >= a.required;
+        const bComplete = getAchievementProgress(b) >= b.required;
+        return Number(bComplete) - Number(aComplete);
+    });
     achievementList.replaceChildren();
     achievementList.hidden = entries.length === 0;
     achievementEmpty.hidden = entries.length !== 0;
@@ -3435,7 +3580,11 @@ function getCompatibleStonesForPokemon(pokemonId, formSprite = null) {
     if (pokemonId === 658 && formSprite === '2658-ash') return [];
     // Mega Zygarde is available only from its Complete (Perfect) Form.
     if (pokemonId === 718 && formSprite !== '718-complete') return [];
-    return MEGA_ITEMS.filter(stone => stone.pokemonId === pokemonId);
+    // Mega Slowbro uses its original form; Galarian Slowbro has no Mega form.
+    if (pokemonId === 80 && formSprite === '4080') return [];
+    // The Floettite is exclusive to Eternal Flower Floette (sprite key 2670).
+    if (pokemonId === 670 && formSprite !== '2670') return [];
+    return (MEGA_ITEMS_BY_POKEMON_ID?.[pokemonId] || MEGA_ITEMS.filter(stone => stone.pokemonId === pokemonId));
 }
 
 // Render Tab 1: Mega Evolution Chamber
@@ -3857,7 +4006,7 @@ function renderResearchModule(moduleId) {
 
 function renderUltraNecrozmaOptions() {
     const forms = new Set(['800-dusk-mane', '800-dawn-wings']);
-    const candidates = inventory.filter(item => item.pokemon.id === 800 && forms.has(item.formSprite) && !item.isMega && !item.isGigantamax);
+    const candidates = inventory.filter(item => item.pokemon.id === 800 && forms.has(item.formSprite) && !item.isMega && !item.isGigantamax && !item.isFavorite);
     const madeCount = inventory.filter(item => item.pokemon.id === 800 && item.formSprite === '800-ultra').length;
     const card = document.createElement('article');
     card.className = 'research-option-card ultra-necroz-option';
@@ -3870,7 +4019,7 @@ function renderUltraNecrozmaOptions() {
     action.disabled = candidates.length === 0;
     action.addEventListener('click', event => {
         event._sfxPlayed = true;
-        const source = inventory.find(item => item.pokemon.id === 800 && forms.has(item.formSprite) && !item.isMega && !item.isGigantamax);
+        const source = inventory.find(item => item.pokemon.id === 800 && forms.has(item.formSprite) && !item.isMega && !item.isGigantamax && !item.isFavorite);
         if (!source) return renderResearchModule('ultra-necroz');
         removeInventoryItems([source]);
         const result = { ...source, uid:`research_${Date.now()}_${Math.random().toString(36).slice(2,9)}`, pokemon:{...source.pokemon}, researchName:'울트라네크로즈마', formName:'울트라네크로즈마', formSprite:'800-ultra', income:(Number(source.income) || 8500) * 2, isWorking:false, isMega:false, megaSprite:null, megaStoneId:null, isGigantamax:false };
@@ -3887,7 +4036,7 @@ function renderUltraNecrozmaOptions() {
 }
 
 function getInventoryCount(pokemonId) {
-    return inventory.filter(item => item.pokemon.id === pokemonId && !item.researchName && !item.isMega && !item.isGigantamax).length;
+    return inventory.filter(item => item.pokemon.id === pokemonId && !item.researchName && !item.isMega && !item.isGigantamax && !item.isFavorite).length;
 }
 
 function renderFusionOptions(recipes) {
@@ -3916,19 +4065,21 @@ function renderFusionOptions(recipes) {
 function findFusionIngredients(recipe) {
     const selected = [];
     for (const ingredient of recipe.ingredients) {
-        const match = inventory.find(item => item.pokemon.id === ingredient.id && !item.researchName && !item.isMega && !item.isGigantamax && !selected.includes(item));
+        const match = inventory.find(item => item.pokemon.id === ingredient.id && !item.researchName && !item.isMega && !item.isGigantamax && !item.isFavorite && !selected.includes(item));
         if (!match) return null;
         selected.push(match);
     }
     return selected;
 }
 
-function removeInventoryItems(items) {
+function removeInventoryItems(items, allowFavorites = false) {
+    if (!allowFavorites && items.some(item => item.isFavorite)) return false;
     const removedUids = new Set(items.map(item => item.uid));
     inventory = inventory.filter(item => !removedUids.has(item.uid));
     profilePokemonUids = profilePokemonUids.map(uid => removedUids.has(uid) ? null : uid);
     workspaceSlots = workspaceSlots.map(item => item && removedUids.has(item.uid) ? null : item);
     items.forEach(item => { item.isWorking = false; });
+    return true;
 }
 
 function executeResearchFusion(recipe) {
@@ -3974,7 +4125,7 @@ function executeResearchFusion(recipe) {
 
 function renderOriginFormOptions() {
     RESEARCH_RECIPES.orbs.forEach(recipe => {
-        const candidates = inventory.filter(item => item.pokemon.id === recipe.id && !item.researchName && !item.formSprite && !item.isMega && !item.isGigantamax);
+        const candidates = inventory.filter(item => item.pokemon.id === recipe.id && !item.researchName && !item.formSprite && !item.isMega && !item.isGigantamax && !item.isFavorite);
         const madeCount = inventory.filter(item => item.formSprite === recipe.sprite).length;
         const card = document.createElement('article');
         card.className = 'research-option-card';
@@ -3986,7 +4137,7 @@ function renderOriginFormOptions() {
         action.disabled = !candidates.length || pokeCoins < recipe.cost;
         action.addEventListener('click', (e) => {
             if (e) e._sfxPlayed = true;
-            const item = inventory.find(candidate => candidate.pokemon.id === recipe.id && !candidate.researchName && !candidate.formSprite && !candidate.isMega && !candidate.isGigantamax);
+            const item = inventory.find(candidate => candidate.pokemon.id === recipe.id && !candidate.researchName && !candidate.formSprite && !candidate.isMega && !candidate.isGigantamax && !candidate.isFavorite);
             if (!item) return renderResearchModule('orbs');
             if (pokeCoins < recipe.cost) return setResearchStatus('포켓코인이 부족합니다.', true);
             pokeCoins -= recipe.cost;
@@ -4018,9 +4169,12 @@ function playResearchPokemonAnimation(canvas, pokemon, isShiny, formSprite = nul
     ctx.imageSmoothingEnabled = false;
 
     const fname = formSprite || getBaseFileName(pokemon.id);
+    const usesSeparateAnimationJson = /-gigantamax(?:-|$)|-eternamax$/.test(fname);
     let key = fname;
     let spriteUrl = `asset/pokemon/${fname}.png`;
-    if (formSprite) {
+    if (usesSeparateAnimationJson) {
+        spriteUrl = `asset/pokemon/${isShiny ? 'shiny/' : ''}${fname}.png`;
+    } else if (formSprite) {
         const formVariant = getPokemonFormVariant(pokemon.id, formSprite);
         const hasFormShiny = formVariant
             ? formVariant.hasShinySprite
@@ -4049,6 +4203,48 @@ function playResearchPokemonAnimation(canvas, pokemon, isShiny, formSprite = nul
     const image = new Image();
     image.onload = () => {
         if (generation !== researchPreviewGeneration) return;
+        if (usesSeparateAnimationJson) {
+            const jsonUrl = `asset/pokemon/${isShiny ? 'shiny/' : ''}${fname}.json`;
+            fetch(jsonUrl).then(response => {
+                if (!response.ok) throw new Error(`Animation data unavailable: ${jsonUrl}`);
+                return response.json();
+            }).then(data => {
+                if (generation !== researchPreviewGeneration || !Array.isArray(data.frames) || !data.frames.length) return;
+                const frames = data.frames;
+                const canvasWidth = frames[0].sourceSize?.w || data.meta?.size?.w || 100;
+                const canvasHeight = frames[0].sourceSize?.h || data.meta?.size?.h || 100;
+                canvas.width = canvasWidth;
+                canvas.height = canvasHeight;
+                ctx.imageSmoothingEnabled = false;
+                let frameIndex = 0;
+                const drawFrame = () => {
+                    if (generation !== researchPreviewGeneration) return;
+                    const frame = frames[frameIndex];
+                    const rect = frame.frame;
+                    const offset = frame.spriteSourceSize || { x: 0, y: 0, w: rect.w, h: rect.h };
+                    ctx.clearRect(0, 0, canvasWidth, canvasHeight);
+                    ctx.drawImage(image, rect.x, rect.y, rect.w, rect.h, offset.x, offset.y, offset.w, offset.h);
+                    frameIndex = (frameIndex + 1) % frames.length;
+                };
+                drawFrame();
+                if (frames.length > 1) {
+                    const frameDelay = Math.max(30, Number(frames[0].duration) || 100);
+                    researchPreviewInterval = setInterval(drawFrame, frameDelay);
+                }
+            }).catch(() => {
+                if (generation !== researchPreviewGeneration) return;
+                const icon = new Image();
+                icon.onload = () => {
+                    if (generation !== researchPreviewGeneration) return;
+                    canvas.width = canvas.height = 96;
+                    ctx.clearRect(0, 0, 96, 96);
+                    ctx.drawImage(icon, 0, 0, 96, 96);
+                };
+                const iconName = isShiny ? `${pokemon.id}s-${fname.replace(`${pokemon.id}-`, '')}` : fname;
+                icon.src = `asset/pokemon/icons/${pokemon.gen || 1}/${iconName}.png`;
+            });
+            return;
+        }
         if (atlas && atlas.f && atlas.f.length) {
             const [width, height] = atlas.s;
             const frames = atlas.f;
@@ -4251,7 +4447,7 @@ function renderGigantamaxOptions() {
         if (getGigantamaxCooldownRemaining(selected) > 0) return setResearchStatus('이 포켓몬은 아직 다이맥스 쿨타임 중입니다.', true);
         if (pokeCoins < 150000) return setResearchStatus('포켓코인이 부족합니다.', true);
         pokeCoins -= 150000;
-        removeInventoryItems([selected]);
+        removeInventoryItems([selected], true);
         const gigantamaxIncome = getGigantamaxIncome(selected);
         if (selected.pokemon.id === 6) achievementStats.gigantamaxCharizardUses = (Number(achievementStats.gigantamaxCharizardUses) || 0) + 1;
         labGigantamax = {
@@ -4331,6 +4527,7 @@ function exportGameSaveData() {
         if (item.formSprite) entry.formSprite = item.formSprite;
         if (item.formName) entry.formName = item.formName;
         if (item.researchName) entry.researchName = item.researchName;
+        if (item.isFavorite) entry.isFavorite = true;
         if (item.gigantamaxCooldownUntil) entry.gigantamaxCooldownUntil = Number(item.gigantamaxCooldownUntil) || 0;
         if (item.hasGigantamaxed) entry.hasGigantamaxed = true;
         if (item.isMega) {
@@ -4375,7 +4572,8 @@ function exportGameSaveData() {
             gender: labGigantamax.originalItem.gender || '무성',
             income: Number(labGigantamax.originalItem.income) || 1,
             formSprite: labGigantamax.originalItem.formSprite || null,
-            formName: labGigantamax.originalItem.formName || null
+            formName: labGigantamax.originalItem.formName || null,
+            isFavorite: !!labGigantamax.originalItem.isFavorite
         } : null
     } : null;
 
@@ -4504,15 +4702,19 @@ function importGameSaveData(saveData) {
             const formSprite = raw.formSprite || null;
             const formVariant = formSprite ? getPokemonFormVariant(pid, formSprite) : null;
             const fallbackName = formVariant ? getPokemonFormName(basePokemon, formVariant) : null;
-            const illegalAshGreninjaMega = pid === 658 && formSprite === '2658-ash' && !!raw.isMega;
-            const remainsMega = !!raw.isMega && !illegalAshGreninjaMega;
+            const hasCompatibleMegaStone = getCompatibleStonesForPokemon(pid, formSprite)
+                .some(stone => stone.id === raw.megaStoneId);
+            const illegalMegaEvolution = !!raw.isMega && !hasCompatibleMegaStone;
+            const remainsMega = !!raw.isMega && !illegalMegaEvolution;
             const recalculateFormIncome = FORM_BASE_STAT_POKEMON_IDS.has(pid) && !raw.researchName && !raw.isGigantamax;
             const restoredIncome = recalculateFormIncome
                 ? getIncomeWithShinyBonus(getPokemonBaseIncome(basePokemon, formSprite), !!raw.isShiny) * (remainsMega ? 5 : 1)
                 : ((typeof raw.income === 'number' && Number.isFinite(raw.income))
                     ? raw.income
                     : getIncomeWithShinyBonus(getPokemonBaseIncome(basePokemon, formSprite), !!raw.isShiny));
-            if (illegalAshGreninjaMega) ownedMegaStones.greninjite = (ownedMegaStones.greninjite || 0) + 1;
+            if (illegalMegaEvolution && raw.megaStoneId) {
+                ownedMegaStones[raw.megaStoneId] = (ownedMegaStones[raw.megaStoneId] || 0) + 1;
+            }
 
             const item = {
                 uid: String(raw.uid),
@@ -4524,6 +4726,7 @@ function importGameSaveData(saveData) {
                 formName: raw.formName || fallbackName || null,
                 researchName: raw.researchName || null,
                 isShiny: !!raw.isShiny,
+                isFavorite: !!raw.isFavorite,
                 gender: raw.gender || '무성',
                 income: restoredIncome,
                 isWorking: false,
@@ -4597,6 +4800,7 @@ function importGameSaveData(saveData) {
                     income: Number(gRaw.originalItem.income) || 1,
                     formSprite: gRaw.originalItem.formSprite || null,
                     formName: gRaw.originalItem.formName || null,
+                    isFavorite: !!gRaw.originalItem.isFavorite,
                     isWorking: false
                 } : null
             };

@@ -1218,6 +1218,12 @@ body {
 .achievement-claim-all div { color:var(--text-secondary); font-size:.8rem; }
 .achievement-claim-all button { min-height:42px; }
 .achievement-claim-all button:disabled { opacity:.55; cursor:not-allowed; }
+.achievement-claim-ready { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:10px 0 0; padding:10px 13px; border:1px solid rgba(255,211,106,.17); border-radius:12px; background:rgba(255,191,71,.045); }
+.achievement-claim-ready span { color:var(--text-secondary); font-size:.76rem; }
+.achievement-claim-ready button { flex:none; min-height:38px; padding:7px 12px; }
+.achievement-claim-ready button:disabled { opacity:.5; cursor:not-allowed; }
+.achievement-card.is-complete { order:-1; }
+@media(max-width:600px) { .achievement-claim-ready { align-items:stretch; flex-direction:column; } .achievement-claim-ready button { width:100%; } }
 @media (max-width: 600px) {
     .research-panel-content { padding: 18px 14px; }
     .research-title-wrap p { max-width: 250px; font-size: .78rem; }
@@ -1424,7 +1430,6 @@ body {
 
 .inv-slot.working {
     filter: grayscale(1) opacity(0.5);
-    pointer-events: none;
 }
 
 .inv-slot.working::after {
@@ -3311,4 +3316,24 @@ body.daisp-gigantamax-active::after {
 }
 @media (max-width:768px) {
     #roll-slots-container.has-bonus-slots { position:fixed; left:50%; top:50dvh; width:100vw; height:min(58dvh,520px); margin:0; transform:translate(-50%,-50%); z-index:8; }
+}
+
+.inventory-bulk-toolbar { display:flex; align-items:center; justify-content:flex-end; gap:10px; margin:0 0 10px; }
+.inventory-bulk-delete-actions { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:8px; color:var(--text-secondary); font-size:.78rem; }
+.inventory-bulk-delete-actions[hidden] { display:none; }
+.inventory-bulk-delete-actions button:disabled { opacity:.45; cursor:not-allowed; }
+.inv-slot.batch-selected { outline:2px solid #ff7b88; outline-offset:1px; background:rgba(255,90,115,.12); }
+.inv-favorite-toggle { position:absolute; top:3px; left:4px; z-index:3; width:21px; height:21px; padding:0; display:grid; place-items:center; border:0; border-radius:6px; color:#b8becb; background:rgba(10,13,24,.72); font-size:15px; line-height:1; cursor:pointer; text-shadow:0 1px 3px #000; }
+.inv-favorite-toggle:hover { transform:scale(1.12); }
+.inv-favorite-toggle.active { color:#ff6680; text-shadow:0 0 7px rgba(255,70,110,.8); }
+.inv-batch-checkbox { position:absolute; top:3px; right:4px; z-index:3; width:19px; height:19px; box-sizing:border-box; display:grid; place-items:center; border:1.5px solid rgba(235,243,255,.8); border-radius:5px; color:white; background:rgba(7,10,18,.76); font-size:14px; font-weight:900; line-height:1; pointer-events:none; }
+.inv-batch-checkbox.checked { border-color:#ff7789; background:#d83e59; box-shadow:0 0 8px rgba(255,80,110,.55); }
+.inv-batch-checkbox.protected { border-color:rgba(255,102,128,.7); opacity:.72; }
+.inventory-grid.batch-delete-mode .inv-shiny-star { right:25px; }
+.inv-slot.working .inv-favorite-toggle { pointer-events:auto; }
+@media(max-width:600px) {
+    .inventory-bulk-toolbar { align-items:stretch; flex-direction:column; }
+    .inventory-bulk-toolbar>#inventory-bulk-delete-toggle { align-self:flex-end; }
+    .inventory-bulk-delete-actions { justify-content:space-between; }
+    .inv-favorite-toggle { width:20px; height:20px; }
 }

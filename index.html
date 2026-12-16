@@ -198,6 +198,14 @@
                     <option value="income">최대 수익</option>
                 </select>
             </div>
+            <div class="inventory-bulk-toolbar">
+                <button id="inventory-bulk-delete-toggle" class="inv-action-btn" type="button" aria-pressed="false">일괄 삭제</button>
+                <div id="inventory-bulk-delete-actions" class="inventory-bulk-delete-actions" hidden>
+                    <span id="inventory-bulk-delete-count">선택 0마리</span>
+                    <button id="inventory-bulk-delete-confirm" class="inv-action-btn delete" type="button" disabled>선택 삭제</button>
+                    <button id="inventory-bulk-delete-cancel" class="inv-action-btn" type="button">취소</button>
+                </div>
+            </div>
             <div class="inventory-capacity-bar">
                 <span id="inventory-capacity-label">보관함 0 / 30</span>
                 <button id="inventory-capacity-upgrade" type="button" class="inv-action-btn">용량 확장 · 1,000 코인</button>
@@ -338,6 +346,10 @@
                 <div class="achievement-overview-copy"><span>완료한 업적</span><strong>0 <small>/ 41</small></strong></div>
                 <div class="achievement-overview-track"><span style="width:0%"></span></div>
                 <div class="achievement-overview-foot"><span>진행도 자동 기록</span><b>완료한 업적 보상 수령 가능</b></div>
+            </div>
+            <div class="achievement-claim-ready">
+                <span id="claim-ready-achievements-status" role="status" aria-live="polite">완료한 업적 보상만 한 번에 수령할 수 있습니다.</span>
+                <button id="claim-ready-achievements-btn" type="button" class="inv-action-btn">완료 보상 모두 받기</button>
             </div>
             <nav class="achievement-filters" aria-label="업적 분류">
                 <button class="achievement-filter active" data-achievement-filter="pokedex">도감 <span>34</span></button>
